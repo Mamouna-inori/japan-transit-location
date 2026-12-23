@@ -2802,6 +2802,62 @@ async function handleSync(request, env) {
   }
   return jsonResponse(request, { error: "not allowed" }, 404);
 }
+/* ===== 現在地から近い駅・バス停 =====
+   駅: HeartRails Express 最寄駅情報取得API（登録不要）。
+   バス停: OpenStreetMap（ODbL）をブラウザからOverpass APIで検索する。
+   座標は検索にのみ使い、保存・キャッシュしない。 */
+function haversineM(lat1, lon1, lat2, lon2) {
+  const rad = (d) => d * Math.PI / 180;
+  const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 +
+    Math.cos(rad(lat1)) * Math.cos(rad(lat2)) *
+    Math.sin(rad(lon2 - lon1) / 2) ** 2;
+  return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+async function nearbyStations(lat, lon) {
+  const r = await fetch("https://express.heartrails.com/api/json?method=getStations&x=" +
+    lon + "&y=" + lat, { headers: { "User-Agent": "japan-transit-location/1.0" } });
+  if (!r.ok) throw new Error("heartrails " + r.status);
+  const d = await r.json();
+  const rows = (d.response?.station || []).map((s) => ({
+    name: s.name, line: s.line, prefecture: s.prefecture,
+    lat: s.y, lon: s.x,
+    distance: parseInt(String(s.distance || "").replace(/[^0-9]/g, ""), 10) ||
+      haversineM(lat, lon, s.y, s.x),
+  })).sort((a, b) => a.distance - b.distance);
+  /* 同名で近接する駅（乗換駅の各社ホーム等）は1駅にまとめ、路線を併記する */
+  const merged = [];
+  for (const row of rows) {
+    const hit = merged.find((m) => m.name === row.name &&
+      haversineM(m.lat, m.lon, row.lat, row.lon) < 800);
+    if (hit) {
+      if (!hit.lines.includes(row.line)) hit.lines.push(row.line);
+    } else {
+      merged.push({ name: row.name, lines: [row.line],
+        prefecture: row.prefecture, lat: row.lat, lon: row.lon,
+        distance: row.distance });
+    }
+    if (merged.length >= 5 && row.distance > merged[4].distance + 800) break;
+  }
+  return merged.slice(0, 5);
+}
+async function handleNearby(request, url) {
+  const lat = Number(url.searchParams.get("lat"));
+  const lon = Number(url.searchParams.get("lon"));
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) ||
+      lat < 20 || lat > 46 || lon < 122 || lon > 154) {
+    return jsonResponse(request, { error: "bad request" }, 400);
+  }
+  /* バス停（OpenStreetMap/Overpass）はWorker経由だと取得できないため
+     ブラウザから直接検索する。ここでは駅（HeartRails）のみ返す。 */
+  try {
+    const stations = await nearbyStations(lat, lon);
+    return jsonResponse(request, { stations, stationError: false },
+      200, { "Cache-Control": "no-store" });
+  } catch (e) {
+    return jsonResponse(request, { stations: [], stationError: true },
+      200, { "Cache-Control": "no-store" });
+  }
+}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -2913,6 +2969,9 @@ export default {
       }
       if (url.pathname.startsWith("/nankai/")) {
         return await handleNankai(request, url);
+      }
+      if (url.pathname === "/nearby") {
+        return await handleNearby(request, url);
       }
       if (url.pathname.startsWith("/bus/")) {
         return await handleBus(request, url);

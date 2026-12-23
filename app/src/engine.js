@@ -2534,16 +2534,204 @@ function myStationsAllHtml(){
  items.push(...genMyItemsAll());
  if(!items.length)return"";
  return `<p class="section-title">My駅</p>`+muiHtml("myChips",{items},
-  async(kind,i)=>{if(kind!=="pick")return;const it=items[i];if(!it)return;
-   if(it.op!==operator)await setOperator(it.op);
-   const g=it.go||[];
-   if(it.op==="odakyu")selectStation(g[0],g[1]);
-   else if(it.op==="keio")await selectKeio(g[0],g[1]);
-   else if(it.op==="jr")await selectJr(g[0],g[1],g[2]);
-   else if(it.op==="toei"){selT={line:+g[0],station:g[1],dir:g[2]};store.set("toeiSel",selT);await refresh(true);selectToei(g[1],g[2]);}
-   else if(it.op==="sotetsu"){selS={line:+g[0],station:+g[1],dir:g[2]};store.set("sotetsuSel",selS);selectSotetsu(+g[1],g[2]);}
-   else if(GEN_OPS.includes(it.op))await selectGen(it.op,g[1],g[2],g[0]);
-   setView(returnView==="location"?"location":"depart");});}
+  async(kind,i)=>{if(kind!=="pick")return;const it=items[i];if(it)await goStationItem(it);});}
+async function goStationItem(it){
+ if(it.op!==operator)await setOperator(it.op);
+ const g=it.go||[];
+ if(it.op==="odakyu")selectStation(g[0],g[1]);
+ else if(it.op==="keio")await selectKeio(g[0],g[1]);
+ else if(it.op==="jr")await selectJr(g[0],g[1],g[2]);
+ else if(it.op==="toei"){selT={line:+g[0],station:g[1],dir:g[2]};store.set("toeiSel",selT);await refresh(true);selectToei(g[1],g[2]);}
+ else if(it.op==="sotetsu"){selS={line:+g[0],station:+g[1],dir:g[2]};store.set("sotetsuSel",selS);selectSotetsu(+g[1],g[2]);}
+ else if(GEN_OPS.includes(it.op))await selectGen(it.op,g[1],g[2],g[0]);
+ setView(returnView==="location"?"location":"depart");}
+/* ===== 現在地から近い駅・バス停 =====
+   駅はHeartRails Express最寄駅API、バス停はOpenStreetMap（ODbL）を
+   Worker /nearby 経由で取得する。駅は駅名＋路線名でアプリ内の
+   駅画面へ照合し、照合できない駅は推測で開かず対応外と表示する。
+   バス停は名前で既存の全社横断バス停検索へつなぐ。 */
+let nearbyState={status:"idle",stations:[],busStops:[],error:"",
+ stationError:false,busStopError:false,accuracy:null};
+let nearbyMatched=[];
+function nearbyDistText(m){
+ if(m==null)return"";
+ return m<1000?Math.round(m)+"m":"約"+(m/1000).toFixed(1)+"km";}
+function stationIndexByName(){
+ const map=new Map();
+ const add=(name,entry)=>{const k=normStationName(name);if(!k)return;
+  if(!map.has(k))map.set(k,[]);map.get(k).push(entry);};
+ for(const st of stations||[]){
+  if(st.line_code>3)continue;
+  add(st.station_name,{op:"odakyu",label:st.station_name,short:"小田急",
+   lineName:st.line_code===2?"小田急多摩線":st.line_code===3?"小田急江ノ島線":"小田急小田原線",
+   color:"#1484c9",numHtml:odakyuNumHtml(st),
+   go:[st.station_code,defaultDirection(st.station_code)]});}
+ for(const l of KEIO_LINES)for(const code of l.stations){
+  const st=keioStation(code);if(!st)continue;
+  add(st.name,{op:"keio",label:st.name,short:"京王",lineName:"京王"+l.name,
+   color:"#e6007e",numHtml:numBadgeHtml(keioNumberingCode(code),"#e6007e"),
+   go:[code,"down"]});}
+ for(const [screen,scr] of Object.entries(JR_SCREENS||{}))
+  for(const st of scr.stations||[])
+   add(st[1],{op:"jr",label:st[1],short:"JR",lineName:scr.name||"",
+    color:"#"+(scr.color||"009e60"),numHtml:jrStationNumHtml(st,scr),
+    go:[screen,st[2],"down"]});
+ for(const l of TOEI_LINES)for(const st of l.stations)
+  add(st[1],{op:"toei",label:st[1],short:"都営",lineName:"都営"+l.name,
+   color:l.color,numHtml:numBadgeHtml(st[0],l.color),go:[l.id,st[0],"down"]});
+ for(const l of SOTETSU_LINES){if(l.id===3)continue;
+  for(const st of l.stations)
+   add(st[2],{op:"sotetsu",label:st[2],short:"相鉄",lineName:l.name,
+    color:l.color,numHtml:numBadgeHtml(st[1],l.color),go:[l.id,st[0],"down"]});}
+ for(const op of GEN_OPS){
+  let lines=[];try{lines=genLines(op)||[];}catch(e){continue;}
+  for(const l of lines)for(const st of l.stations||[])
+   add(st[2],{op,label:st[2],short:GEN_META[op].short,
+    lineName:genLineDispName(op,l),color:l.color,
+    numHtml:genNumHtml(st,l),go:[l.id,st[0],"down"]});}
+ return map;}
+function nearbyMatchStation(st,index){
+ const cands=index.get(normStationName(st.name))||[];
+ if(!cands.length)return null;
+ const core=s=>String(s||"").normalize("NFKC")
+  .replace(/^(JR|小田急|京王|東急|西武|東武|京成|京急|東京メトロ|都営|相鉄|阪急|阪神|南海|京阪|近鉄|名鉄|Osaka Metro|横浜市営|埼玉高速)/,"")
+  .replace(/[・\s]/g,"");
+ let best=null,bestScore=-1;
+ for(const c of cands){
+  let score=0;
+  for(const hl of st.lines||[]){
+   if(hl===c.lineName)score=Math.max(score,50);
+   else if(core(hl)&&core(hl)===core(c.lineName))score=Math.max(score,45);
+   else if(core(hl)&&core(c.lineName)&&
+     (core(c.lineName).includes(core(hl))||core(hl).includes(core(c.lineName))))
+    score=Math.max(score,35);
+   else if(c.short&&hl.includes(c.short))score=Math.max(score,20);}
+  if(score>bestScore){bestScore=score;best=c;}}
+ /* 同名駅が複数社にあり路線でも判別できない場合は推測で開かない */
+ if(bestScore===0&&new Set(cands.map(c=>c.op)).size>1)return null;
+ return best;}
+function nearbyHtml(){
+ const s=nearbyState;
+ let body="";
+ if(s.status==="loading")body=`<p class="nearby-note">現在地を取得しています…</p>`;
+ else if(s.status==="error")body=`<p class="nearby-note nearby-error">${esc(s.error)}</p>`;
+ else if(s.status==="done"){
+  const stItems=s.stations.map((st,i)=>{
+   const m=nearbyMatched[i];
+   const sub=(st.lines||[]).join("・")+(m?"":"（対応画面なし）");
+   return `<button class="nearby-item" data-nearby-station="${i}"${m?"":" disabled"}>
+    <span class="nearby-item-main"><span class="nearby-item-name">${esc(st.name)}駅</span>
+    <span class="nearby-item-sub">${esc(sub)}</span></span>
+    <span class="nearby-dist">${esc(nearbyDistText(st.distance))}</span></button>`;}).join("");
+  const bsItems=s.busStops.map((bs,i)=>`
+   <button class="nearby-item" data-nearby-bus="${i}">
+    <span class="nearby-item-main"><span class="nearby-item-name">${esc(bs.name)}</span>
+    ${bs.operator?`<span class="nearby-item-sub" title="${esc(bs.operator)}">${esc(busCompanyShort(bs.operator))}</span>`:""}</span>
+    <span class="nearby-dist">${esc(nearbyDistText(bs.distance))}</span></button>`).join("");
+  body=`<p class="nearby-head">近い駅</p>
+   ${stItems||`<p class="nearby-note">${s.stationError?"駅情報を取得できませんでした。":"近い駅が見つかりませんでした。"}</p>`}
+   <p class="nearby-head">近いバス停</p>
+   ${bsItems||`<p class="nearby-note">${s.busStopError?"バス停情報を取得できませんでした。":"近いバス停が見つかりませんでした。"}</p>`}
+   <p class="nearby-note">駅: HeartRails Express／バス停: © OpenStreetMap contributors（ODbL）。
+   バス停は名前で検索するため、公式の停留所名と異なる場合は見つからないことがあります。</p>`;}
+ return `<p class="section-title">現在地から探す</p>
+  <div class="nearby-box">
+   <button class="chip nearby-btn" data-nearby${s.status==="loading"?" disabled":""}>
+    ${s.status==="done"?"現在地を更新して再検索":"現在地から近い駅・バス停を表示"}</button>
+   ${body}
+  </div>`;}
+function nearbyRerender(){
+ if(view==="home")renderHome(false);
+ else if(view==="bus")renderBus(false);}
+async function nearbySearch(){
+ if(!navigator.geolocation){
+  nearbyState={...nearbyState,status:"error",
+   error:"この端末・ブラウザでは現在地を取得できません。"};nearbyRerender();return;}
+ nearbyState={...nearbyState,status:"loading",error:""};nearbyRerender();
+ let pos;
+ try{
+  pos=await new Promise((resolve,reject)=>
+   navigator.geolocation.getCurrentPosition(resolve,reject,
+    {enableHighAccuracy:true,timeout:15000,maximumAge:60000}));
+ }catch(e){
+  nearbyState={...nearbyState,status:"error",error:
+   e&&e.code===1?"現在地の利用が許可されていません。ブラウザ・端末の位置情報設定をご確認ください。"
+   :"現在地を取得できませんでした。時間をおいて再度お試しください。"};
+  nearbyRerender();return;}
+ const {latitude:lat,longitude:lon,accuracy}=pos.coords;
+ const [stRes,osmRes]=await Promise.allSettled([
+  genFetchJson(API_BASE+"/nearby?lat="+lat.toFixed(6)+"&lon="+lon.toFixed(6)),
+  nearbyOsm(lat,lon),
+  keioLoaded?Promise.resolve():loadKeioMasters().catch(()=>{})]);
+ const stations=stRes.status==="fulfilled"?[...(stRes.value.stations||[])]:[];
+ let busStops=[];
+ if(osmRes.status==="fulfilled"){
+  busStops=osmRes.value.busStops;
+  for(const s of osmRes.value.stations)
+   if(!stations.some(x=>x.name===s.name))stations.push(s);
+  stations.sort((a,b)=>a.distance-b.distance);}
+ const topStations=stations.slice(0,5);
+ const index=stationIndexByName();
+ nearbyMatched=topStations.map(st=>nearbyMatchStation(st,index));
+ nearbyState={status:"done",stations:topStations,busStops,
+  error:"",stationError:stRes.status==="rejected"&&osmRes.status==="rejected",
+  busStopError:osmRes.status==="rejected",
+  accuracy:accuracy?Math.round(accuracy):null};
+ nearbyRerender();}
+/* バス停と駅補完はOpenStreetMap（ODbL）をブラウザから直接検索する。
+   HeartRailsは路線単位で5件しか返さないため、5駅に満たない分を
+   OSM駅ノードで補う。 */
+function nearbyHaversineM(lat1,lon1,lat2,lon2){
+ const rad=d=>d*Math.PI/180;
+ const a=Math.sin(rad(lat2-lat1)/2)**2+
+  Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(rad(lon2-lon1)/2)**2;
+ return Math.round(6371000*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a)));}
+async function nearbyOsm(lat,lon){
+ let busStops=[],stations=[];
+ for(const radius of [1500,4000,8000]){
+  const q=`[out:json][timeout:15];(`+
+   `node["highway"="bus_stop"]["name"](around:${radius},${lat},${lon});`+
+   `node["railway"~"^(station|halt|tram_stop)$"]["name"](around:${radius},${lat},${lon});`+
+   `);out body 300;`;
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),20000);
+  let d;
+  try{
+   const r=await fetch("https://overpass-api.de/api/interpreter",{
+    method:"POST",signal:ctl.signal,
+    headers:{"Content-Type":"application/x-www-form-urlencoded",
+     "Accept":"application/json"},
+    body:"data="+encodeURIComponent(q)});
+   if(!r.ok)throw new Error("overpass "+r.status);
+   d=await r.json();
+  }finally{clearTimeout(timer);}
+  const busByName=new Map(),stByName=new Map();
+  for(const el of d.elements||[]){
+   const name=el.tags?.name;
+   if(!name||el.lat==null)continue;
+   const distance=nearbyHaversineM(lat,lon,el.lat,el.lon);
+   if(el.tags.highway==="bus_stop"){
+    const stop={name,operator:el.tags.operator||"",distance};
+    const prev=busByName.get(name);
+    if(!prev||distance<prev.distance)busByName.set(name,stop);
+   }else{
+    const stName=name.replace(/駅$/,"");
+    const line=el.tags.operator||el.tags.network||"";
+    const prev=stByName.get(stName);
+    if(!prev||distance<prev.distance)
+     stByName.set(stName,{name:stName,lines:line?[line]:[],distance});
+    else if(line&&!prev.lines.includes(line))prev.lines.push(line);}}
+  busStops=[...busByName.values()].sort((a,b)=>a.distance-b.distance);
+  stations=[...stByName.values()].sort((a,b)=>a.distance-b.distance);
+  if((busStops.length>=5&&stations.length>=5)||radius===8000)break;}
+ return {busStops:busStops.slice(0,5),stations};}
+function bindNearby(pane){
+ pane.querySelector("[data-nearby]")?.addEventListener("click",nearbySearch);
+ pane.querySelectorAll("[data-nearby-station]").forEach(b=>b.onclick=async()=>{
+  const it=nearbyMatched[+b.dataset.nearbyStation];if(it)await goStationItem(it);});
+ pane.querySelectorAll("[data-nearby-bus]").forEach(b=>b.onclick=()=>{
+  const bs=nearbyState.busStops[+b.dataset.nearbyBus];if(!bs)return;
+  setView("bus");busSearch(bs.name);});}
 /* 会社選択の地域タブ。JR各社は営業エリアが
    複数地域にまたがるため該当地域すべてに出す。 */
 const HOME_REGIONS=[["all","すべて"],["hokkaido","北海道"],["tohoku","東北"],
@@ -2572,6 +2760,7 @@ function renderHome(keepScroll=true){
  pane.innerHTML=`<div class="home-wrap">
   <h2 class="home-title">会社を選んでください</h2>
   <p class="home-sub">発車案内・列車走行位置を表示します</p>
+  ${nearbyHtml()}
   ${myStationsAllHtml()}
   ${muiHtml("segmented",{label:"地域",value:homeRegion,scrollable:true,
     options:HOME_REGIONS.map(([value,label])=>({value,label}))},
@@ -2590,6 +2779,7 @@ function renderHome(keepScroll=true){
      else setView(returnView&&returnView!=="home"?returnView:"depart");})
    :`<p class="empty">この地域の会社はまだ収録されていません。</p>`}
  </div>`;
+ bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 function showHome(){if(view==="depart"||view==="location")returnView=view;view="home";document.body.dataset.view="home";
  ["depart","location","stations","more","home","lines","bus"].forEach(x=>$("pane-"+x)?.classList.toggle("active",x==="home"));
@@ -3574,7 +3764,10 @@ function renderMore(keepScroll=true){
   「東京都交通局 列車ロケーション情報」（CC BY 4.0）、函館市電の位置情報は
   公共交通オープンデータ協議会のGTFSリアルタイム（CC BY 4.0）、
   富山地方鉄道市内電車・万葉線の静的GTFSはCC0 1.0で公開されているデータを
-  利用しています。駅ナンバリングや路線記号の画像は、Wikimedia Commons などの
+  利用しています。現在地から近い駅の検索にはHeartRails Express、
+  近いバス停の検索にはOpenStreetMap（© OpenStreetMap contributors、ODbL）
+  のデータを利用しています。現在地は検索のときだけ送信され、保存されません。
+  駅ナンバリングや路線記号の画像は、Wikimedia Commons などの
   公開素材を利用しています（出典・ライセンスは上記の各欄をご覧ください）。</p>
   <p class="section-title">画像・商標について</p>
   <p class="notice" style="padding:4px 20px">「Fライナー」は東武鉄道・西武鉄道・
@@ -3597,109 +3790,129 @@ function renderMore(keepScroll=true){
    駅画面の乗換チップから駅名でバス検索へ飛べる（小田急アプリ式）。
    同名停留所は複数会社・複数系統をまとめて同時表示する（共同運行対応）。 */
 const BUS_COMPANIES=[
- {id:"toei",name:"都営バス",color:"#009944",
+ {id:"toei",name:"都営バス",short:"都営",color:"#009944",
   stopsUrl:q=>API_BASE+"/bus/toei/stops?q="+encodeURIComponent(q),
   approachUrl:s=>API_BASE+"/bus/toei/approach?stop="+encodeURIComponent(s)},
- {id:"kanachu",name:"神奈川中央交通",color:"#e60012",needsTo:true,
+ {id:"kanachu",name:"神奈川中央交通",short:"神奈中",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kanachu/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kanachu/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"odakyubus",name:"小田急バス",color:"#00418e",needsTo:true,
+ {id:"odakyubus",name:"小田急バス",short:"小田急",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/odakyubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/odakyubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"keiobus",name:"京王バス・西東京バス",color:"#dd0077",needsTo:true,
+ {id:"keiobus",name:"京王バス・西東京バス",short:"京王",color:"#dd0077",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/keiobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/keiobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"kantobus_tokyo",name:"関東バス",color:"#00a0e9",needsTo:true,
+ {id:"kantobus_tokyo",name:"関東バス",short:"関東",color:"#00a0e9",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kantobus_tokyo/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kantobus_tokyo/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"kawasakibus",name:"川崎市バス",color:"#009944",needsTo:true,
+ {id:"kawasakibus",name:"川崎市バス",short:"川崎市",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kawasakibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kawasakibus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"rinkobus",name:"臨港バス",color:"#e60012",needsTo:true,
+ {id:"rinkobus",name:"臨港バス",short:"臨港",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/rinkobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/rinkobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"sotetsubus",name:"相鉄バス",color:"#00418e",needsTo:true,
+ {id:"sotetsubus",name:"相鉄バス",short:"相鉄",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/sotetsubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/sotetsubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"kantobus_tochigi",name:"関東自動車",color:"#f39800",needsTo:true,
+ {id:"kantobus_tochigi",name:"関東自動車",short:"栃木関東",color:"#f39800",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kantobus_tochigi/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kantobus_tochigi/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"shinkeiseibus",name:"新京成バス",color:"#e6007e",needsTo:true,
+ {id:"shinkeiseibus",name:"新京成バス",short:"新京成",color:"#e6007e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/shinkeiseibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/shinkeiseibus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"toyobus",name:"東洋バス",color:"#009944",needsTo:true,
+ {id:"toyobus",name:"東洋バス",short:"東洋",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/toyobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/toyobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"kominatobus",name:"小湊バス",color:"#e60012",needsTo:true,
+ {id:"kominatobus",name:"小湊バス",short:"小湊",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kominatobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kominatobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"enodenbus",name:"江ノ電バス",color:"#009944",needsTo:true,
+ {id:"enodenbus",name:"江ノ電バス",short:"江ノ電",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/enodenbus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/enodenbus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"tachikawabus",name:"立川バス",color:"#00418e",needsTo:true,
+ {id:"tachikawabus",name:"立川バス",short:"立川",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/tachikawabus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/tachikawabus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"izuhakonebus",name:"伊豆箱根バス",color:"#e60012",needsTo:true,
+ {id:"izuhakonebus",name:"伊豆箱根バス",short:"伊豆箱根",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/izuhakonebus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/izuhakonebus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"sendaibus",name:"仙台市バス",color:"#009944",needsTo:true,
+ {id:"sendaibus",name:"仙台市バス",short:"仙台市",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/sendaibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/sendaibus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"yamakobus",name:"山交バス",color:"#00418e",needsTo:true,
+ {id:"yamakobus",name:"山交バス",short:"山交",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/yamakobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/yamakobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"hachinohebus",name:"八戸市営バス",color:"#009944",needsTo:true,
+ {id:"hachinohebus",name:"八戸市営バス",short:"八戸市営",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/hachinohebus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/hachinohebus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"aizubus",name:"会津バス",color:"#e60012",needsTo:true,
+ {id:"aizubus",name:"会津バス",short:"会津",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/aizubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/aizubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"hakobus",name:"函館バス",color:"#00418e",needsTo:true,
+ {id:"hakobus",name:"函館バス",short:"函館",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/hakobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/hakobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"tokyubus",name:"東急バス",color:"#e60012",needsTo:true,
+ {id:"tokyubus",name:"東急バス",short:"東急",color:"#e60012",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/tokyubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/tokyubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"yokohamabus",name:"横浜市営バス",color:"#009944",needsTo:true,
+ {id:"yokohamabus",name:"横浜市営バス",short:"横浜市営",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/yokohamabus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/yokohamabus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"seibubus",name:"西武バス",color:"#00418e",needsTo:true,
+ {id:"seibubus",name:"西武バス",short:"西武",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/seibubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/seibubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"tobubus",name:"東武バス",color:"#00418e",needsTo:true,
+ {id:"tobubus",name:"東武バス",short:"東武",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/tobubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/tobubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"keiseibus",name:"京成バス",color:"#00418e",needsTo:true,
+ {id:"keiseibus",name:"京成バス",short:"京成",color:"#00418e",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/keiseibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/keiseibus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"kokusaibus",name:"国際興業バス",color:"#009944",needsTo:true,
+ {id:"kokusaibus",name:"国際興業バス",short:"国際興業",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kokusaibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kokusaibus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)}];
+/* 会社名はバッジ等では4文字までの短縮名で出す（正式名はtitle属性）。
+   接近情報の会社名文字列（共同運行便など）も名前照合で短縮する。 */
+function busCompanyShort(idOrName){
+ if(!idOrName)return"";
+ const byId=BUS_COMPANIES.find(c=>c.id===idOrName);
+ if(byId)return byId.short||byId.name;
+ const name=String(idOrName).trim();
+ const byName=BUS_COMPANIES.find(c=>c.name===name||c.short===name||
+  c.name.split("・").includes(name));
+ if(byName)return byName.short||byName.name;
+ const alias={"西東京バス":"西東京","京成トランジットバス":"京成Ｔ",
+  "神奈川中央交通":"神奈中","国際興業":"国際興業"};
+ if(alias[name])return alias[name];
+ const stripped=name.replace(/^(株式会社|有限会社)/,"")
+  .replace(/(バス|交通|自動車)$/,"");
+ return [...stripped].length<=4?stripped:[...stripped].slice(0,4).join("");}
+function busCompanyBadgeHtml(idOrName){
+ const c=BUS_COMPANIES.find(x=>x.id===idOrName||x.name===idOrName);
+ const full=c?c.name:String(idOrName||"");
+ return `<span class="bus-company-badge" title="${esc(full)}">${esc(busCompanyShort(idOrName))}</span>`;}
 let busQuery="",busStop="",busStopCode="",busStopCompany="",busApproach=null,
  busStopHits=null,busLoading=false,busError="",
  busToQuery="",busToStop="",busToCode="",busToHits=null;
@@ -3781,7 +3994,7 @@ function renderBus(keepScroll=true){
   <div class="bus-favs">${busFavorites.map((f,i)=>`
    <div class="bus-fav">
     <button class="bus-fav-main" data-bus-fav="${i}">
-     <span class="bus-company-badge">${esc(BUS_COMPANIES.find(c=>c.id===f.company)?.name||f.company)}</span>
+     ${busCompanyBadgeHtml(f.company)}
      <span>${esc(f.stop)}${f.toStop?" → "+esc(f.toStop):""}</span></button>
     <button class="bus-fav-btn" data-bus-fav-up="${i}" aria-label="上へ移動">↑</button>
     <button class="bus-fav-btn" data-bus-fav-down="${i}" aria-label="下へ移動">↓</button>
@@ -3791,7 +4004,7 @@ function renderBus(keepScroll=true){
   `<p class="section-title">バス停（${busStopHits.length}件）</p>
    <div class="bus-stop-list">${busStopHits.map((h,i)=>`
     <button class="bus-stop-item" data-bus-stop="${i}">
-     <span class="bus-company-badge">${esc(BUS_COMPANIES.find(c=>c.id===h.company)?.name||h.company)}</span>
+     ${busCompanyBadgeHtml(h.company)}
      <span>${esc(h.stop)}</span></button>`).join("")}</div>`
   :`<p class="empty">「${esc(busQuery)}」に一致するバス停がありません。</p>`;
  const isFav=busStop&&busFavorites.some(f=>f.company===busStopCompany&&f.stop===busStop&&(f.toStop||"")===busToStop);
@@ -3808,15 +4021,15 @@ function renderBus(keepScroll=true){
      <button class="bus-stop-item" data-bus-to-stop="${i}"><span>${esc(h.stop)}</span></button>`).join("")}</div>`
    :`<p class="empty">一致する降車バス停がありません。</p>`}`:"";
  const approachHtml=!busStop?"":`
-  <p class="section-title">${esc(busStop)}${busToStop?" → "+esc(busToStop):""} の接近情報
-   <button class="chip" data-bus-fav-toggle aria-pressed="${isFav?"true":"false"}">${isFav?"★ お気に入り登録済み":"☆ お気に入りに追加"}</button></p>
+  <p class="section-title bus-approach-title"><span>${esc(busStop)}${busToStop?" → "+esc(busToStop):""} の接近情報</span>
+   <button class="chip bus-fav-toggle" data-bus-fav-toggle aria-pressed="${isFav?"true":"false"}">${isFav?"★ お気に入り登録済み":"☆ お気に入りに追加"}</button></p>
   ${busApproach==null?"":busApproach.length?
    `<div class="bus-approach-list">${busApproach.map(b=>`
      <div class="bus-approach-card">
       <div class="bus-approach-main">
        <span class="bus-route">${esc(b.route||"")}</span>
        <span class="bus-dest">${esc(b.dest||"")}行</span>
-       <span class="bus-company-badge">${esc(b.company||"")}</span>
+       ${b.company||b.companyId?busCompanyBadgeHtml(b.company||b.companyId):""}
       </div>
       <div class="bus-approach-sub">
        <span class="bus-eta">${esc(b.note||busApproachLabel(b))}</span>
@@ -3838,6 +4051,7 @@ function renderBus(keepScroll=true){
     placeholder="バス停名で検索（例: 渋谷駅前）" aria-label="バス停名">
    <button class="chip" data-bus-search aria-pressed="true">検索</button>
   </div>
+  ${nearbyHtml()}
   ${busLoading?`<p class="loading">バス情報を読み込んでいます…</p>`:""}
   ${busError?`<p class="empty">${esc(busError)}</p>`:""}
   ${/* お気に入りは検索結果より上に置く。検索中・待機中は検索欄の直下、
@@ -3849,6 +4063,7 @@ function renderBus(keepScroll=true){
   ${hitsHtml}
   <p class="notice" style="padding:16px 20px">都営バスの位置情報は、東京都交通局・公共交通オープンデータ協議会「東京都交通局 バスロケーション情報」（CC BY 4.0）を利用しています。各社公式バスロケーションを利用しています。別会社・別系統でも同じ区間を行くバスは運行会社名付きでまとめて表示します。収録会社: 都営バス、神奈川中央交通、小田急バス、京王バス・西東京バス、関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、新京成バス、東洋バス、小湊バス、江ノ電バス、立川バス、伊豆箱根バス、仙台市バス、山交バス、八戸市営バス、会津バス、函館バス、東急バス、横浜市営バス、西武バス、東武バス、京成バス、国際興業バス。</p>
  </div>`;
+ bindNearby(pane);
  const input=pane.querySelector("#busQuery");
  const doSearch=()=>busSearch(input.value.trim());
  pane.querySelector("[data-bus-search]").onclick=doSearch;

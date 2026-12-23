@@ -931,12 +931,33 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 .bus-stop-item,.bus-fav{display:flex;align-items:center;gap:10px;text-align:left;
   min-height:48px;padding:8px 12px;border:1px solid var(--md-outline,#888);
   border-radius:8px;background:var(--md-surface,#fff);color:inherit;font-size:16px}
-.bus-fav-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;background:none;
-  border:0;color:inherit;font-size:16px;text-align:left;padding:4px 0}
+/* 検索結果行: 会社バッジと停留所名が競合したら名を次行の全幅へ回す */
+.bus-stop-item{flex-wrap:wrap;row-gap:4px}
+.bus-stop-item .bus-company-badge{flex-shrink:0}
+.bus-stop-item>span:last-child{flex:1 1 180px;min-width:0;line-height:1.45}
+/* お気に入り行: バッジ＋停留所名＋操作ボタン3つを1行に詰めると
+   スマホ幅で停留所名が数文字幅に潰れるため、名を全幅の行に置き
+   操作ボタンは下段右寄せにする。広い画面では1行に戻す。 */
+.bus-fav{flex-wrap:wrap;row-gap:6px;column-gap:8px}
+.bus-fav-main{flex:1 1 100%;min-width:0;display:flex;flex-direction:column;
+  align-items:flex-start;gap:4px;background:none;
+  border:0;color:inherit;font-size:16px;text-align:left;padding:4px 0;cursor:pointer}
 .bus-fav-main .bus-company-badge{flex-shrink:0}
-.bus-fav-main>span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.bus-fav-main>span:last-child{width:100%;min-width:0;line-height:1.45;
+  font-weight:600;overflow-wrap:break-word}
 .bus-fav-btn{min-width:40px;min-height:40px;border:1px solid var(--md-outline,#888);
-  border-radius:6px;background:none;color:inherit;font-size:16px}
+  border-radius:6px;background:none;color:inherit;font-size:16px;cursor:pointer}
+.bus-fav>[data-bus-fav-up]{margin-left:auto}
+/* 接近情報見出し＋お気に入りボタン: 収まらなければボタンを次行へ回し、
+   見出しと重なったりボタン文字がはみ出したりしないようにする */
+.bus-approach-title{flex-wrap:wrap;row-gap:6px}
+.bus-approach-title>span{flex:1 1 220px;min-width:0}
+.bus-fav-toggle{flex:none;max-width:100%;white-space:nowrap}
+@media (min-width:700px){
+  .bus-fav{flex-wrap:nowrap}
+  .bus-fav-main{flex:1 1 auto;flex-direction:row;align-items:center;gap:10px}
+  .bus-fav-main>span:last-child{width:auto;flex:1}
+  .bus-fav>[data-bus-fav-up]{margin-left:0}}
 .bus-approach-card{border:1px solid var(--md-outline,#888);border-radius:8px;
   padding:10px 12px;background:var(--md-surface,#fff)}
 .bus-approach-main{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -947,6 +968,24 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 .bus-eta{font-weight:800;color:var(--dads-blue-900,#0017c1);font-size:16px}
 [data-theme="dark"] .bus-eta{color:var(--dads-blue-300,#7ea6ff)}
 .bus-delay{color:#ec0000;font-weight:700}
+/* 現在地から近い駅・バス停 */
+.nearby-box{padding:4px 16px 8px}
+.home-wrap .nearby-box{padding-left:0;padding-right:0}
+.nearby-btn{white-space:nowrap;max-width:100%}
+.nearby-head{font-size:15px;font-weight:700;margin:16px 0 6px}
+.nearby-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+  min-height:52px;padding:8px 12px;margin:0 0 8px;border:1px solid var(--md-outline,#888);
+  border-radius:8px;background:var(--md-surface,#fff);color:inherit;font-size:16px;cursor:pointer}
+.nearby-item:disabled{cursor:default;opacity:.65}
+.nearby-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.nearby-item-name{font-weight:700;line-height:1.4;overflow-wrap:break-word}
+.nearby-item-sub{font-size:14px;line-height:1.45;color:var(--md-on-surface-variant,#555);
+  overflow-wrap:break-word}
+.nearby-dist{flex:none;font-weight:700;color:var(--dads-blue-900,#0017c1)}
+[data-theme="dark"] .nearby-dist{color:var(--dads-blue-300,#7ea6ff)}
+.nearby-note{font-size:14px;line-height:1.6;color:var(--md-on-surface-variant,#555);
+  margin:8px 0}
+.nearby-error{color:#ec0000}
 /* 下部ナビ5項目（バス追加）を1行に収める */
 #navbar{flex-wrap:nowrap}
 #navbar .MuiBottomNavigationAction-root{min-width:0;flex:1 1 0;padding:6px 2px}
