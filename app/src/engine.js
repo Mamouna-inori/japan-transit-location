@@ -3423,7 +3423,7 @@ async function syncNow(){
  sessionStorage.setItem("syncToken",t);
  sessionStorage.setItem("syncProvider",syncState.provider);
  sessionStorage.setItem("syncEmail",syncState.email);
- history.replaceState(null,"",location.pathname+location.search);
+ window.history.replaceState(null,"",location.pathname+location.search);
  setTimeout(()=>syncNow(),0);})();
 function syncSectionHtml(){
  const cid=window.GOOGLE_CLIENT_ID||"";
