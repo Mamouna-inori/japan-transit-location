@@ -1750,7 +1750,404 @@ async function toeiBusPatterns() {
   relayCache.set("bus:toei:patterns", { at: Date.now(), body });
   return body;
 }
-async function handleBus(request, url) {
+
+/* 京王バス: 公共交通オープンデータ（ODPT）のGTFS静的＋GTFSリアルタイム。
+   odpt:Bus形式では提供されずGTFS形式のみ。静的zip（約5.8MB）はWorker側で
+   展開・索引化して保持し、trip_updateの遅延とvehicleの現在位置を突合する。
+   キーは env.ODPT_CONSUMER_KEY（Workerシークレット）からのみ読む。 */
+const odptKey = (env) => {
+  const k = env && env.ODPT_CONSUMER_KEY;
+  if (!k) throw new Error("ODPT key not configured");
+  return k;
+};
+const fwToHw = (t) => String(t || "").replace(/[０-９Ａ-Ｚａ-ｚ－]/g,
+  (c) => c === "－" ? "-" : String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+function csvRows(text) {
+  const lines = text.split(/\r?\n/);
+  const head = lines[0].split(",");
+  const out = [];
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i]) continue;
+    const cols = [];
+    let cur = "", q = false;
+    for (const ch of lines[i]) {
+      if (ch === '"') q = !q;
+      else if (ch === "," && !q) { cols.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    cols.push(cur);
+    const row = {};
+    head.forEach((h, j) => row[h] = cols[j] || "");
+    out.push(row);
+  }
+  return out;
+}
+async function unzipTexts(buf, wanted) {
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const out = {};
+  let off = 0;
+  while (off + 30 <= bytes.length && view.getUint32(off, true) === 0x04034b50) {
+    const method = view.getUint16(off + 8, true);
+    const compSize = view.getUint32(off + 18, true);
+    const nameLen = view.getUint16(off + 26, true);
+    const extraLen = view.getUint16(off + 28, true);
+    const name = new TextDecoder().decode(
+      bytes.subarray(off + 30, off + 30 + nameLen));
+    const dataStart = off + 30 + nameLen + extraLen;
+    if (wanted.includes(name)) {
+      const comp = bytes.subarray(dataStart, dataStart + compSize);
+      if (method === 0) out[name] = new TextDecoder().decode(comp);
+      else {
+        const stream = new Blob([comp]).stream()
+          .pipeThrough(new DecompressionStream("deflate-raw"));
+        out[name] = await new Response(stream).text();
+      }
+    }
+    off = dataStart + compSize;
+  }
+  return out;
+}
+const gtfsSec = (t) => {
+  const m = String(t || "").match(/^(\d+):(\d\d):(\d\d)$/);
+  return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : null;
+};
+const secToHm = (sec) => {
+  const v = ((sec % 86400) + 86400) % 86400;
+  return String(Math.floor(v / 3600)).padStart(2, "0") + ":" +
+    String(Math.floor(v % 3600 / 60)).padStart(2, "0");
+};
+async function keioBusStatic(env) {
+  const cached = relayCache.get("bus:keio:static");
+  if (cached && Date.now() - cached.at < 12 * 3600 * 1000) return cached.body;
+  const upstream = await fetch(
+    "https://api.odpt.org/api/v4/files/odpt/KeioBus/AllLines.zip" +
+    "?date=current&acl:consumerKey=" + encodeURIComponent(odptKey(env)),
+    { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) throw new Error("upstream " + upstream.status);
+  const files = await unzipTexts(await upstream.arrayBuffer(),
+    ["stops.txt", "routes.txt", "trips.txt", "stop_times.txt",
+     "calendar.txt", "calendar_dates.txt"]);
+  const routes = new Map(csvRows(files["routes.txt"]).map((r) =>
+    [r.route_id, fwToHw(r.route_short_name)]));
+  const stopName = new Map();
+  const names = new Set();
+  for (const r of csvRows(files["stops.txt"])) {
+    stopName.set(r.stop_id, r.stop_name);
+    if (r.stop_name) names.add(r.stop_name);
+  }
+  const trips = [];
+  const tripIdx = new Map();
+  for (const r of csvRows(files["trips.txt"])) {
+    tripIdx.set(r.trip_id, trips.length);
+    trips.push({ id: r.trip_id, route: routes.get(r.route_id) || "",
+      service: r.service_id, dest: "", destSeq: -1 });
+  }
+  const calendar = new Map();
+  for (const r of csvRows(files["calendar.txt"])) {
+    calendar.set(r.service_id, {
+      days: [r.monday, r.tuesday, r.wednesday, r.thursday, r.friday,
+        r.saturday, r.sunday].map((v) => v === "1"),
+      start: r.start_date, end: r.end_date });
+  }
+  const exceptions = new Map();
+  for (const r of csvRows(files["calendar_dates.txt"]))
+    exceptions.set(r.service_id + "|" + r.date, r.exception_type === "1");
+  /* 停留所名 -> [tripIdx, seq, depSec, arrSec, ...] の平坦配列 */
+  const byName = new Map();
+  /* stop_timesは約45万行あるため、汎用CSVパースではなく列位置で直接読む */
+  const stLines = files["stop_times.txt"].split("\n");
+  const stHead = stLines[0].trim().split(",");
+  const cTrip = stHead.indexOf("trip_id"), cArr = stHead.indexOf("arrival_time"),
+    cDep = stHead.indexOf("departure_time"), cStop = stHead.indexOf("stop_id"),
+    cSeq = stHead.indexOf("stop_sequence");
+  for (let li = 1; li < stLines.length; li++) {
+    if (!stLines[li]) continue;
+    const cols = stLines[li].split(",");
+    const ti = tripIdx.get(cols[cTrip]);
+    const name = stopName.get(cols[cStop]);
+    if (ti == null || !name) continue;
+    const seq = +cols[cSeq] || 0;
+    const dep = gtfsSec(cols[cDep]);
+    const arr = gtfsSec(cols[cArr]);
+    if (seq >= trips[ti].destSeq) {
+      trips[ti].destSeq = seq; trips[ti].dest = name;
+    }
+    let arrList = byName.get(name);
+    if (!arrList) { arrList = []; byName.set(name, arrList); }
+    arrList.push(ti, seq, dep == null ? -1 : dep, arr == null ? -1 : arr);
+  }
+  const body = { trips, byName, calendar, exceptions,
+    stops: [...names].sort() };
+  relayCache.set("bus:keio:static", { at: Date.now(), body });
+  return body;
+}
+function pbFields(buf) {
+  const out = [];
+  let i = 0;
+  const varint = () => {
+    let r = 0, s = 0;
+    while (i < buf.length) {
+      const x = buf[i++];
+      r += (x & 0x7f) * 2 ** s;
+      if (!(x & 0x80)) break;
+      s += 7;
+    }
+    return r;
+  };
+  while (i < buf.length) {
+    const tag = varint();
+    const fn = Math.floor(tag / 8), wt = tag % 8;
+    if (wt === 0) out.push([fn, varint()]);
+    else if (wt === 2) {
+      const ln = varint();
+      out.push([fn, buf.subarray(i, i + ln)]);
+      i += ln;
+    } else if (wt === 5) { out.push([fn, buf.subarray(i, i + 4)]); i += 4; }
+    else if (wt === 1) { out.push([fn, buf.subarray(i, i + 8)]); i += 8; }
+    else break;
+  }
+  return out;
+}
+const pbStr = (b) => new TextDecoder().decode(b);
+async function keioBusRealtime(env) {
+  const cached = relayCache.get("bus:keio:rt");
+  if (cached && Date.now() - cached.at < 20 * 1000) return cached.body;
+  const key = encodeURIComponent(odptKey(env));
+  const fetchPb = async (kind) => {
+    const r = await fetch("https://api.odpt.org/api/v4/gtfs/realtime/" +
+      "odpt_KeioBus_AllLines_" + kind + "?acl:consumerKey=" + key,
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!r.ok) throw new Error("upstream " + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  const [tuBuf, vehBuf] = await Promise.all(
+    [fetchPb("trip_update"), fetchPb("vehicle")]);
+  const delays = new Map(); // tripId -> [[seq, delaySec], ...]
+  const vehicles = new Map(); // tripId -> {seq, status, label}
+  for (const [fn, ent] of pbFields(tuBuf)) {
+    if (fn !== 2) continue;
+    for (const [f2, tu] of pbFields(ent)) {
+      if (f2 !== 3) continue;
+      let tripId = "";
+      const ups = [];
+      for (const [f3, v] of pbFields(tu)) {
+        if (f3 === 1) {
+          for (const [f4, v4] of pbFields(v))
+            if (f4 === 1) tripId = pbStr(v4);
+        } else if (f3 === 2) {
+          let seq = 0, delay = null;
+          for (const [f4, v4] of pbFields(v)) {
+            if (f4 === 1) seq = v4;
+            else if (f4 === 2 || f4 === 3) {
+              for (const [f5, v5] of pbFields(v4))
+                if (f5 === 1) delay = v5 > 2 ** 31 ? v5 - 2 ** 32 : v5;
+            }
+          }
+          if (delay != null) ups.push([seq, delay]);
+        }
+      }
+      if (tripId) delays.set(tripId, ups.sort((a, b) => a[0] - b[0]));
+    }
+  }
+  for (const [fn, ent] of pbFields(vehBuf)) {
+    if (fn !== 2) continue;
+    for (const [f2, veh] of pbFields(ent)) {
+      if (f2 !== 4) continue;
+      let tripId = "", seq = null, status = null, label = "";
+      for (const [f3, v] of pbFields(veh)) {
+        if (f3 === 1) {
+          for (const [f4, v4] of pbFields(v))
+            if (f4 === 1) tripId = pbStr(v4);
+        } else if (f3 === 3) seq = v;
+        else if (f3 === 4) status = v;
+        else if (f3 === 8) {
+          for (const [f4, v4] of pbFields(v))
+            if (f4 === 2) label = pbStr(v4);
+        }
+      }
+      if (tripId) vehicles.set(tripId, { seq, status, label });
+    }
+  }
+  const body = { delays, vehicles };
+  relayCache.set("bus:keio:rt", { at: Date.now(), body });
+  return body;
+}
+async function handleKeioBus(request, env, url) {
+  const stat = await keioBusStatic(env);
+  if (url.pathname === "/bus/keiobus/stops") {
+    const q = (url.searchParams.get("q") || "").trim();
+    const hit = q ? stat.stops.filter((s) => s.includes(q)) : stat.stops;
+    return jsonResponse(request,
+      { stops: hit.slice(0, 80), total: hit.length }, 200,
+      { "Cache-Control": "public, max-age=3600" });
+  }
+  const from = (url.searchParams.get("from") || "").trim();
+  const to = (url.searchParams.get("to") || "").trim();
+  if (!from || !to)
+    return jsonResponse(request, { error: "from/to required" }, 400);
+  const rt = await keioBusRealtime(env);
+  /* JSTの現在時刻。深夜帯は前日の運行日として扱う（24時超え表記） */
+  const jst = new Date(Date.now() + 9 * 3600 * 1000);
+  let nowSec = jst.getUTCHours() * 3600 + jst.getUTCMinutes() * 60 +
+    jst.getUTCSeconds();
+  const svcDate = new Date(jst);
+  if (jst.getUTCHours() < 4) {
+    svcDate.setUTCDate(svcDate.getUTCDate() - 1);
+    nowSec += 86400;
+  }
+  const dateStr = svcDate.toISOString().slice(0, 10).replace(/-/g, "");
+  const dow = (svcDate.getUTCDay() + 6) % 7; // 月=0
+  const active = (service) => {
+    const ex = stat.exceptions.get(service + "|" + dateStr);
+    if (ex != null) return ex;
+    const cal = stat.calendar.get(service);
+    return !!(cal && cal.days[dow] &&
+      dateStr >= cal.start && dateStr <= cal.end);
+  };
+  const fromEntries = stat.byName.get(from) || [];
+  const toEntries = stat.byName.get(to) || [];
+  const toByTrip = new Map();
+  for (let i = 0; i < toEntries.length; i += 4) {
+    const ti = toEntries[i];
+    if (!toByTrip.has(ti)) toByTrip.set(ti, []);
+    toByTrip.get(ti).push([toEntries[i + 1], toEntries[i + 3]]);
+  }
+  const buses = [];
+  const seenTrip = new Set();
+  for (let i = 0; i < fromEntries.length; i += 4) {
+    const ti = fromEntries[i], seq = fromEntries[i + 1];
+    const dep = fromEntries[i + 2];
+    if (dep < 0 || seenTrip.has(ti)) continue;
+    const trip = stat.trips[ti];
+    if (!active(trip.service)) continue;
+    const toHit = (toByTrip.get(ti) || []).find(([s]) => s > seq);
+    if (!toHit) continue;
+    const ups = rt.delays.get(trip.id) || [];
+    let delay = 0;
+    for (const [s, d] of ups) { if (s <= seq) delay = d; else break; }
+    if (ups.length && ups[0][0] > seq) delay = ups[0][1];
+    const predDep = dep + delay;
+    if (predDep < nowSec - 180 || predDep > nowSec + 5400) continue;
+    seenTrip.add(ti);
+    const veh = rt.vehicles.get(trip.id);
+    let stopsAway = null;
+    if (veh && veh.seq != null) {
+      stopsAway = veh.status === 1 ? seq - veh.seq : seq - veh.seq + 1;
+      if (stopsAway < 0) stopsAway = 0;
+    }
+    const depTime = secToHm(predDep);
+    buses.push({ company: "京王バス", route: trip.route, dest: trip.dest,
+      depTime, arrTime: toHit[1] >= 0 ? secToHm(toHit[1] + delay) : "",
+      minutes: Math.max(0, Math.round((predDep - nowSec) / 60)),
+      stopsAway, delay: delay >= 60 ? Math.round(delay / 60) : null,
+      vehicle: veh?.label || "",
+      note: depTime + "発車予定" +
+        (delay >= 60 ? "（約" + Math.round(delay / 60) + "分遅れ）" : "") });
+  }
+  buses.sort((a, b) => a.minutes - b.minutes ||
+    a.depTime.localeCompare(b.depTime));
+  return jsonResponse(request,
+    { buses: buses.slice(0, 20), total: buses.length }, 200,
+    { "Cache-Control": "public, max-age=20" });
+}
+/* 西武バス: ODPT JSON（odpt:Bus＋BusroutePattern）。都営バスと同型だが
+   キー必須で、停留所名は "名前:コード:のりば名" 形式で入っている。 */
+async function seibuBusPatterns(env) {
+  const cached = relayCache.get("bus:seibu:patterns");
+  if (cached && Date.now() - cached.at < 6 * 3600 * 1000) return cached.body;
+  const upstream = await fetch(
+    "https://api.odpt.org/api/v4/odpt:BusroutePattern" +
+    "?odpt:operator=odpt.Operator:SeibuBus&acl:consumerKey=" +
+    encodeURIComponent(odptKey(env)),
+    { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) throw new Error("upstream " + upstream.status);
+  const data = await upstream.json();
+  const patterns = new Map();
+  const stops = new Set();
+  for (const p of data || []) {
+    const order = (p["odpt:busstopPoleOrder"] || [])
+      .slice().sort((a, b) => (a["odpt:index"] || 0) - (b["odpt:index"] || 0))
+      .map((s) => ({ id: s["odpt:busstopPole"] || "",
+        name: String(s["odpt:note"] || "").split(":")[0] }));
+    for (const s of order) if (s.name) stops.add(s.name);
+    patterns.set(p["owl:sameAs"],
+      { title: fwToHw(p["dc:title"] || ""), order });
+  }
+  const body = { patterns, stops: [...stops].sort() };
+  relayCache.set("bus:seibu:patterns", { at: Date.now(), body });
+  return body;
+}
+async function handleSeibuBus(request, env, url) {
+  const { patterns, stops } = await seibuBusPatterns(env);
+  if (url.pathname === "/bus/seibubus/stops") {
+    const q = (url.searchParams.get("q") || "").trim();
+    const hit = q ? stops.filter((s) => s.includes(q)) : stops;
+    return jsonResponse(request,
+      { stops: hit.slice(0, 80), total: hit.length }, 200,
+      { "Cache-Control": "public, max-age=3600" });
+  }
+  const from = (url.searchParams.get("from") || "").trim();
+  const to = (url.searchParams.get("to") || "").trim();
+  if (!from) return jsonResponse(request, { error: "from required" }, 400);
+  const cached = relayCache.get("bus:seibu:buses");
+  let buses;
+  if (cached && Date.now() - cached.at < 20 * 1000) buses = cached.body;
+  else {
+    const upstream = await fetch(
+      "https://api.odpt.org/api/v4/odpt:Bus" +
+      "?odpt:operator=odpt.Operator:SeibuBus&acl:consumerKey=" +
+      encodeURIComponent(odptKey(env)),
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request,
+        { error: "upstream " + upstream.status }, 502);
+    buses = await upstream.json();
+    relayCache.set("bus:seibu:buses", { at: Date.now(), body: buses });
+  }
+  const out = [];
+  for (const b of buses || []) {
+    const pat = patterns.get(b["odpt:busroutePattern"]);
+    if (!pat) continue;
+    const order = pat.order;
+    const targetIdx = order.findIndex((s) => s.name === from);
+    if (targetIdx < 0) continue;
+    if (to && !order.slice(targetIdx + 1).some((s) => s.name === to))
+      continue;
+    const fromId = b["odpt:fromBusstopPole"] || "";
+    const toId = b["odpt:toBusstopPole"] || "";
+    let fromIdx = order.findIndex((s) => s.id === fromId);
+    const toIdx = order.findIndex((s) => s.id === toId);
+    if (fromIdx < 0 && toIdx >= 0) fromIdx = toIdx - 1;
+    if (fromIdx < 0) continue;
+    const stopsAway = targetIdx - fromIdx;
+    if (stopsAway <= 0) continue;
+    out.push({ company: "西武バス", route: pat.title,
+      dest: order[order.length - 1]?.name || "",
+      stopsAway, minutes: null,
+      fromStop: order[fromIdx]?.name || "",
+      nextStop: order[fromIdx + 1]?.name || "",
+      vehicle: b["odpt:busNumber"] || "",
+      note: stopsAway === 1 ? "まもなく" : stopsAway + "個前の停留所" });
+  }
+  out.sort((a, b) => a.stopsAway - b.stopsAway);
+  return jsonResponse(request,
+    { buses: out.slice(0, 40), total: out.length }, 200,
+    { "Cache-Control": "public, max-age=20" });
+}
+async function handleBus(request, env, url) {
+  if (url.pathname.startsWith("/bus/keiobus/")) {
+    try { return await handleKeioBus(request, env, url); }
+    catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  if (url.pathname.startsWith("/bus/seibubus/")) {
+    try { return await handleSeibuBus(request, env, url); }
+    catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
   if (url.pathname === "/bus/toei/stops") {
     const q = (url.searchParams.get("q") || "").trim();
     try {
@@ -2225,10 +2622,9 @@ async function handleBus(request, url) {
       return jsonResponse(request, { error: String(e.message || e) }, 502);
     }
   }
-  /* NAVITIME系（西武・東武・京成・国際興業・京王/西東京）:
+  /* NAVITIME系（東武・京成・国際興業）:
      APK記載の transfer-cloud / transfer 経路をそのまま叩く。 */
   const BUS_NAVITIME = {
-    seibubus: ["seibubus", "西武バス"],
     tobubus: ["tobubus", "東武バス"],
     keiseibus: ["keiseibus-group", "京成バス"],
     kokusaibus: ["5931bus", "国際興業バス"],
@@ -2974,7 +3370,7 @@ export default {
         return await handleNearby(request, url);
       }
       if (url.pathname.startsWith("/bus/")) {
-        return await handleBus(request, url);
+        return await handleBus(request, env, url);
       }
       if (url.pathname.startsWith("/enoden/") ||
           url.pathname.startsWith("/igr/") ||
