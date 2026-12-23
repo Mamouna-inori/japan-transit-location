@@ -1,0 +1,757 @@
+
+:root{
+  --md-primary:#0017c1;--md-on-primary:#ffffff;--md-primary-container:#c9e6ff;--md-on-primary-container:#001e2f;
+  --md-secondary:#4f616e;--md-secondary-container:#d2e5f5;--md-on-secondary-container:#0b1e29;
+  --md-tertiary:#5d5b7d;--md-tertiary-container:#e2dfff;--md-on-tertiary-container:#191735;
+  --md-error:#ec0000;--md-on-error:#ffffff;--md-error-container:#ffdad6;--md-on-error-container:#410002;
+  --md-surface:#f7f9fc;--md-on-surface:#171c20;--md-on-surface-variant:#40484f;
+  --md-surface-container-lowest:#ffffff;--md-surface-container-low:#f0f4f8;--md-surface-container:#e8eef4;
+  --md-surface-container-high:#e2e9f0;--md-surface-container-highest:#dce3ea;
+  --md-outline:#70787f;--md-outline-variant:#c0c8cf;--md-inverse-surface:#2c3136;--md-inverse-on-surface:#eef2f6;
+  --md-scrim:rgba(0,0,0,.45);--md-shadow:0 1px 2px rgba(0,0,0,.18),0 4px 12px rgba(0,0,0,.12);
+  --md-shadow2:0 2px 6px rgba(0,0,0,.2),0 8px 24px rgba(0,0,0,.16);
+  --line-color:#1484c9;--band-alt:rgba(20,132,201,.055);
+  --commuter-bg:#ffffff;
+  --radius-s:6px;--radius-m:8px;--radius-l:12px;--radius-xl:16px;
+}
+[data-theme="dark"]{
+  --md-primary:#8ecdf7;--md-on-primary:#00344f;--md-primary-container:#004b71;--md-on-primary-container:#c9e6ff;
+  --md-secondary:#b7c9d6;--md-secondary-container:#384955;--md-on-secondary-container:#d2e5f5;
+  --md-tertiary:#c6c2ea;--md-tertiary-container:#454364;--md-on-tertiary-container:#e2dfff;
+  --md-error:#ffb4ab;--md-on-error:#690005;--md-error-container:#93000a;--md-on-error-container:#ffdad6;
+  --md-surface:#101418;--md-on-surface:#e0e6ec;--md-on-surface-variant:#c0c8cf;
+  --md-surface-container-lowest:#0b0f13;--md-surface-container-low:#171c21;--md-surface-container:#1b2128;
+  --md-surface-container-high:#252c34;--md-surface-container-highest:#303842;
+  --md-outline:#8a939b;--md-outline-variant:#40484f;--md-inverse-surface:#e0e6ec;--md-inverse-on-surface:#2c3136;
+  --md-scrim:rgba(0,0,0,.6);--md-shadow:0 1px 2px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.4);
+  --md-shadow2:0 2px 6px rgba(0,0,0,.55),0 8px 24px rgba(0,0,0,.45);
+  --line-color:#4aa8dd;--band-alt:rgba(142,205,247,.06);
+  --commuter-bg:var(--md-surface-container-high);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{font-family:"Noto Sans JP","Hiragino Kaku Gothic ProN","Hiragino Sans",Meiryo,sans-serif;
+  background:var(--md-surface);color:var(--md-on-surface);display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+a{color:var(--md-primary)}
+/* ===== Top App Bar ===== */
+.appbar{flex:0 0 auto;display:flex;align-items:center;gap:4px;padding:8px 8px 8px 16px;
+  background:var(--md-surface-container-low);color:var(--md-on-surface);z-index:30}
+.appbar .titles{flex:1;min-width:0}
+.appbar h1{font-size:20px;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.appbar .subtitle{font-size:13px;color:var(--md-on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.icon-btn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:21px;color:var(--md-on-surface-variant);flex:0 0 auto}
+.icon-btn:hover{background:var(--md-surface-container-high)}
+.icon-btn[aria-pressed="true"]{background:var(--md-secondary-container);color:var(--md-on-secondary-container)}
+/* switch */
+.switch-wrap{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--md-on-surface-variant);padding:0 4px}
+.switch{width:46px;height:28px;border-radius:999px;background:var(--md-surface-container-highest);
+  border:2px solid var(--md-outline);position:relative;transition:.18s;flex:0 0 auto}
+.switch::after{content:"";position:absolute;top:50%;left:5px;width:14px;height:14px;border-radius:50%;
+  background:var(--md-outline);transform:translateY(-50%);transition:.18s}
+.switch[aria-checked="true"]{background:var(--md-primary);border-color:var(--md-primary)}
+.switch[aria-checked="true"]::after{left:23px;width:18px;height:18px;background:var(--md-on-primary)}
+/* ===== Layout ===== */
+main{flex:1;display:grid;grid-template-columns:1fr;min-height:0;position:relative}
+.pane{display:none;overflow-y:auto;overscroll-behavior:contain;min-height:0;position:relative}
+.pane.active{display:block}
+#navrail{display:none}
+#navbar{flex:0 0 auto;display:grid;grid-template-columns:repeat(4,1fr);background:var(--md-surface-container);
+  padding:6px 8px calc(8px + env(safe-area-inset-bottom));z-index:30}
+.nav-item{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--md-on-surface-variant);padding:2px 0}
+.nav-item .pill{width:56px;height:30px;border-radius:999px;display:grid;place-items:center;font-size:19px}
+.nav-item[aria-selected="true"]{color:var(--md-on-surface);font-weight:600}
+.nav-item[aria-selected="true"] .pill{background:var(--md-secondary-container);color:var(--md-on-secondary-container)}
+@media(min-width:1024px){
+  main{grid-template-columns:80px minmax(420px,1.05fr) minmax(420px,1fr)}
+  #navrail{display:flex;flex-direction:column;align-items:center;gap:14px;padding:16px 0;background:var(--md-surface-container-low)}
+  #navbar{display:none}
+  #pane-location{display:block;border-right:1px solid var(--md-outline-variant)}
+  #pane-depart{display:block}
+  #pane-stations.active,#pane-more.active,#pane-lines.active{display:block;grid-column:3}
+  body[data-view="stations"] #pane-depart,body[data-view="more"] #pane-depart,body[data-view="lines"] #pane-depart{display:none}
+  /* バス画面はPC幅でも全幅（走行位置＋発車案内の2列分）で出す。
+     グリッド外に落ちて96px幅に潰れる崩れの修正（2026-12-23） */
+  #pane-bus.active{display:block;grid-column:2/4}
+  body[data-view="bus"] #pane-depart,body[data-view="bus"] #pane-location{display:none}
+}
+.fab{position:fixed;right:18px;bottom:calc(88px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:17px;
+  background:var(--md-primary-container);color:var(--md-on-primary-container);font-size:26px;box-shadow:var(--md-shadow2);z-index:40;
+  display:grid;place-items:center}
+.fab:active{transform:scale(.96)}
+@media(min-width:1024px){.fab{bottom:24px}}
+/* ===== 共通部品 ===== */
+.banner{margin:12px 12px 0;padding:12px 16px;border-radius:var(--radius-l);background:var(--md-primary-container);
+  color:var(--md-on-primary-container);font-size:14px;line-height:1.55;text-align:left;width:calc(100% - 24px);display:block}
+.banner.yellow{background:#f7e3ac;color:#3a2c00}
+.banner.red{background:var(--md-error-container);color:var(--md-on-error-container)}
+[data-theme="dark"] .banner.yellow{background:#5c4a12;color:#ffe9a8}
+.banner .note{display:block;margin-top:4px;font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;border-radius:999px;
+  border:1px solid var(--md-outline-variant);background:var(--md-surface-container-low);font-size:13px}
+.chip[aria-pressed="true"]{background:var(--md-secondary-container);color:var(--md-on-secondary-container);border-color:transparent;font-weight:600}
+.segmented{display:flex;border:1px solid var(--md-outline);border-radius:999px;overflow:hidden;margin:12px}
+.segmented button{flex:1;padding:9px 4px;font-size:14px;color:var(--md-on-surface);display:flex;align-items:center;justify-content:center;gap:5px}
+.segmented button+button{border-left:1px solid var(--md-outline)}
+.segmented button[aria-pressed="true"]{background:var(--md-secondary-container);color:var(--md-on-secondary-container);font-weight:600}
+.card{background:var(--md-surface-container-low);border-radius:var(--radius-l);box-shadow:var(--md-shadow)}
+.empty{padding:36px 24px;text-align:center;color:var(--md-on-surface-variant);line-height:1.8;font-size:15px}
+.updated{font-size:12px;color:var(--md-on-surface-variant);text-align:right;padding:6px 16px 0}
+/* 種別色 */
+.t1{--bg:#e7471e;--fg:#fff;--bd:#e7471e}.t2{--bg:#d82116;--fg:#fff;--bd:#d82116}
+.t3{--bg:#efa82c;--fg:#1c1500;--bd:#efa82c}.t5{--bg:#258f16;--fg:#fff;--bd:#258f16}
+.t7{--bg:#0b4f9f;--fg:#fff;--bd:#0b4f9f}
+.t8{--bg:var(--commuter-bg);--fg:#b80811;--bd:#b80811}
+.t9{--bg:var(--commuter-bg);--fg:#065000;--bd:#065000}
+[data-theme="dark"] .t8{--fg:#ff8a80;--bd:#ff8a80}
+[data-theme="dark"] .t9{--fg:#7fd67f;--bd:#7fd67f}
+.type-badge{background:var(--bg);color:var(--fg);border:2px solid var(--bd);border-radius:var(--radius-m);
+  padding:8px 6px;text-align:center;line-height:1.25;min-height:58px;display:flex;flex-direction:column;justify-content:center}
+.type-badge .tn{font-size:12px;font-weight:600}
+.type-badge .dest{font-size:17px;font-weight:700;white-space:pre-line}
+.type-badge .dest.small{font-size:14px}
+.delay-pill{display:inline-block;background:var(--md-error);color:var(--md-on-error);border-radius:999px;
+  padding:1px 8px;font-size:12px;font-weight:700;white-space:nowrap}
+.people{display:inline-flex;gap:1px;align-items:flex-end}
+.people i{width:5px;border-radius:2px 2px 0 0;background:var(--md-outline-variant);display:block}
+.people i.on{background:var(--md-primary)}
+.people i:nth-child(1){height:7px}.people i:nth-child(2){height:10px}.people i:nth-child(3){height:12px}
+.people i:nth-child(4){height:10px}.people i:nth-child(5){height:7px}
+/* ===== 発車案内 ===== */
+.station-head{margin:12px;padding:16px;display:flex;align-items:center;gap:12px;width:calc(100% - 24px);text-align:left}
+.station-head .num{font-size:13px;font-weight:700;border:2px solid var(--line-color);color:var(--line-color);
+  border-radius:6px;padding:4px 6px;white-space:nowrap}
+.station-head .nm{font-size:24px;font-weight:700;line-height:1.2}
+.station-head .dir{font-size:14px;color:var(--md-on-surface-variant)}
+.station-head .swap{margin-left:auto;font-size:22px;color:var(--md-primary)}
+.dir-chips{display:flex;gap:8px;padding:0 12px;flex-wrap:wrap}
+.summary{margin:12px;padding:12px 16px;font-size:14px;line-height:1.7;display:flex;align-items:center;gap:10px}
+.summary button{margin-left:auto;color:var(--md-primary);font-weight:600;white-space:nowrap}
+.depart-list{padding:4px 12px 20px;display:flex;flex-direction:column;gap:10px}
+.depart-card{overflow:hidden}
+.depart-main{width:100%;display:grid;grid-template-columns:104px 1fr auto;gap:12px;align-items:center;
+  padding:10px 12px;text-align:left}
+.depart-main .order{font-size:11px;color:var(--md-on-surface-variant);text-align:center;margin-top:3px}
+.depart-time{font-size:30px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}
+.depart-time .suffix{font-size:14px;font-weight:600}
+.depart-sub{font-size:13px;color:var(--md-on-surface-variant);display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.depart-meta{text-align:right;font-size:13px;color:var(--md-on-surface-variant);display:flex;flex-direction:column;gap:4px;align-items:flex-end}
+.seat{font-weight:700}.seat.ok{color:#1b7a43}.seat.few{color:#b26a00}
+[data-theme="dark"] .seat.ok{color:#7fd6a4}[data-theme="dark"] .seat.few{color:#ffcf7d}
+.guide-text{padding:0 14px 10px;font-size:13px;color:var(--md-on-surface-variant);line-height:1.6}
+.car-infos{display:flex;gap:4px;padding:0 12px 12px;overflow-x:auto}
+.car-cell{flex:0 0 auto;text-align:center;font-size:11px;color:var(--md-on-surface-variant);
+  background:var(--md-surface-container);border-radius:8px;padding:5px 6px;min-width:40px}
+.car-cell b{display:block;font-size:12px;color:var(--md-on-surface)}
+.stops-area{border-top:1px solid var(--md-outline-variant);padding:8px 14px 14px;display:none}
+.depart-card.open .stops-area{display:block}
+.stop-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:7px 0;border-bottom:1px dashed var(--md-outline-variant);font-size:14px;align-items:center}
+.stop-row:last-child{border-bottom:0}
+.stop-row .st{font-weight:600}
+.stop-row .tm{font-variant-numeric:tabular-nums;text-align:right;color:var(--md-on-surface-variant);font-size:13px}
+.stop-row .suspend{color:var(--md-error);font-weight:700}
+.expand-hint{text-align:center;font-size:12px;color:var(--md-primary);padding:0 0 8px;font-weight:600}
+button.expand-hint{display:block;width:100%;padding:2px 0 10px}
+.depart-main .train-no{font-variant-numeric:tabular-nums;font-weight:600;color:var(--md-on-surface)}
+.stop-row.passing .st{font-weight:400;color:var(--md-on-surface-variant)}
+.stop-row .pass-tag{font-size:11px;font-weight:700;color:var(--md-on-surface-variant);
+  border:1px solid var(--md-outline-variant);border-radius:999px;padding:1px 8px;white-space:nowrap}
+.stop-row .tm .est{color:var(--md-error);font-weight:700}
+.stop-row.current .st{color:var(--md-primary)}
+/* ===== 列車走行位置（JR式） ===== */
+.loc-head{position:sticky;top:0;z-index:5;background:var(--md-surface);padding-bottom:2px}
+.loc-wrap{position:relative;margin:0 0 8px}
+.loc-line{position:absolute;top:0;bottom:0;left:56%;width:6px;margin-left:-3px;background:var(--line-color);border-radius:3px;z-index:1}
+.dir-label{position:sticky;z-index:6;display:flex;justify-content:center;pointer-events:none}
+.dir-label span{background:var(--md-inverse-surface);color:var(--md-inverse-on-surface);border-radius:999px;
+  padding:5px 16px;font-size:13px;font-weight:600;box-shadow:var(--md-shadow)}
+.dir-label.top{top:8px;margin:6px 0}.dir-label.bottom{bottom:8px;margin:6px 0}
+.st-row{position:relative;height:170px}
+.st-row.alt{background:var(--band-alt)}
+.st-row .band{position:absolute;top:0;bottom:0;width:30px;z-index:0}
+.st-row .band.up{left:calc(56% - 36px)}.st-row .band.down{left:calc(56% + 6px)}
+.st-row .band.delay{background:rgba(240,192,81,.45)}.st-row .band.stop{background:rgba(200,49,30,.35)}
+.st-label{position:absolute;left:12px;top:12px;z-index:3;text-align:left;max-width:34%}
+.st-label .nm{font-size:17px;font-weight:700;line-height:1.25}
+.st-label .num{display:inline-block;margin-top:3px;font-size:11px;font-weight:700;border:1.5px solid var(--line-color);
+  color:var(--line-color);border-radius:5px;padding:1px 5px;background:var(--md-surface)}
+.dots{display:flex;gap:3px;margin-top:5px}
+.dots i{width:7px;height:7px;border-radius:50%;background:var(--c);display:block;flex:none}
+.st-dot{position:absolute;left:56%;top:50%;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border-radius:50%;
+  background:var(--md-surface);border:3px solid var(--line-color);z-index:2}
+.st-row.current .st-label .nm{color:var(--md-primary)}
+.st-row.current{background:var(--md-primary-container)}
+.branch-curve{position:absolute;top:calc(50% + 40px);height:34px;z-index:1;pointer-events:none}
+.branch-curve.to-left{right:44%;left:0;border-top:5px solid var(--line-color);border-left:5px solid var(--line-color);
+  border-top-left-radius:26px;opacity:.55}
+.branch-curve.to-right{left:56%;right:0;border-top:5px solid var(--line-color);border-right:5px solid var(--line-color);
+  border-top-right-radius:26px;opacity:.55}
+.branch-pill{position:absolute;top:calc(50% + 6px);z-index:4;font-size:12px;font-weight:600;
+  border:1.5px solid var(--line-color);color:var(--line-color);background:var(--md-surface);
+  border-radius:999px;padding:5px 12px;box-shadow:var(--md-shadow)}
+.branch-pill.left{left:10px}.branch-pill.right{right:10px}
+.train-card{position:absolute;z-index:5;width:96px;transform:translateY(-50%);text-align:center;
+  filter:drop-shadow(0 2px 5px rgba(0,0,0,.35))}
+.train-card.up{right:calc(44% + 14px)}
+.train-card.down{left:calc(56% + 14px)}
+.train-card .body{background:var(--md-surface-container-lowest);border-radius:13px;overflow:hidden;
+  border:1.5px solid var(--md-outline-variant)}
+.train-card .band{background:var(--bg);color:var(--fg);border-bottom:2px solid var(--bd);
+  padding:5px 3px 4px;font-size:12.5px;font-weight:700;line-height:1.3;white-space:pre-line}
+.train-card.down .band{border-bottom:0;border-top:2px solid var(--bd)}
+.train-card .sub{padding:4px 3px 6px;font-size:11px;color:var(--md-on-surface-variant);
+  display:flex;flex-direction:column;align-items:center;gap:2px}
+.train-card .arrow{font-size:15px;line-height:1;color:var(--bd)}
+.train-card .tip{width:0;height:0;margin:0 auto;border-left:11px solid transparent;border-right:11px solid transparent}
+.train-card.up .tip{border-bottom:11px solid var(--bd)}
+.train-card.down .tip{border-top:11px solid var(--bd)}
+.train-card .delay-pill{margin-top:3px}
+/* ===== 駅選択 / My駅 / もっと見る ===== */
+.search-box{margin:12px;display:flex;align-items:center;gap:8px;background:var(--md-surface-container-high);
+  border-radius:999px;padding:0 16px;height:52px}
+.search-box input{flex:1;border:0;background:none;font:inherit;color:inherit;outline:none;font-size:16px}
+.section-title{font-size:13px;font-weight:700;color:var(--md-primary);padding:16px 20px 6px}
+.list-item{width:100%;display:flex;align-items:center;gap:12px;padding:12px 20px;text-align:left;font-size:16px}
+.list-item:hover{background:var(--md-surface-container-low)}
+.list-item .num{font-size:11px;font-weight:700;border:1.5px solid var(--line-color);color:var(--line-color);
+  border-radius:5px;padding:1px 5px}
+.list-item .kana{font-size:12px;color:var(--md-on-surface-variant)}
+.list-item .spacer{flex:1}
+.list-item .star{font-size:20px;color:var(--md-outline);padding:4px}
+.list-item .star.on{color:#f2a900}
+.dir-choices{display:flex;gap:8px;padding:4px 20px 14px 52px;flex-wrap:wrap}
+/* ===== ダイアログ ===== */
+.overlay{position:fixed;inset:0;background:var(--md-scrim);display:none;z-index:60;align-items:center;justify-content:center;padding:18px}
+.overlay.open{display:flex}
+.dialog{background:var(--md-surface-container-high);border-radius:var(--radius-xl);max-width:560px;width:100%;
+  max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--md-shadow2)}
+.dialog-head{padding:20px 24px 8px}
+.dialog-head h2{font-size:20px;font-weight:600;line-height:1.35}
+.dialog-head .sub{font-size:13px;color:var(--md-on-surface-variant);margin-top:4px;line-height:1.6}
+.dialog-body{padding:8px 24px;overflow-y:auto;font-size:14px;line-height:1.7}
+.dialog-actions{padding:12px 16px 16px;display:flex;justify-content:flex-end;gap:8px}
+.btn-text{color:var(--md-primary);font-weight:600;padding:10px 16px;border-radius:999px}
+.btn-text:hover{background:var(--md-surface-container-highest)}
+table.detail{width:100%;border-collapse:collapse;font-size:14px}
+table.detail th{font-size:12px;color:var(--md-on-surface-variant);font-weight:600;text-align:right;padding:6px 4px;border-bottom:1px solid var(--md-outline-variant)}
+table.detail th:first-child{text-align:left}
+table.detail td{padding:7px 4px;border-bottom:1px dashed var(--md-outline-variant);text-align:right;font-variant-numeric:tabular-nums}
+table.detail td:first-child{text-align:left;font-weight:600}
+table.detail .late{color:var(--md-error);font-weight:700}
+table.detail .suspend{color:var(--md-error);font-weight:700}
+.notice{font-size:12px;color:var(--md-on-surface-variant);line-height:1.7;padding:10px 0}
+.snackbar{position:fixed;left:50%;transform:translateX(-50%) translateY(20px);bottom:96px;z-index:70;
+  background:var(--md-inverse-surface);color:var(--md-inverse-on-surface);border-radius:10px;padding:12px 18px;
+  font-size:14px;opacity:0;pointer-events:none;transition:.25s;max-width:92vw;box-shadow:var(--md-shadow2)}
+.snackbar.show{opacity:1;transform:translateX(-50%)}
+@media(min-width:1024px){.snackbar{bottom:28px}}
+/* 京王種別色 */
+.k1{--bg:#da2d85;--fg:#fff;--bd:#da2d85}.k2{--bg:#19b88e;--fg:#fff;--bd:#19b88e}
+.k3{--bg:#3155a4;--fg:#fff;--bd:#3155a4}.k5{--bg:#d8c339;--fg:#26300a;--bd:#d8c339}
+.k6{--bg:#7f7f7f;--fg:#fff;--bd:#7f7f7f}.k9{--bg:#d81b74;--fg:#fff;--bd:#d81b74}
+.k10{--bg:#7d3c98;--fg:#fff;--bd:#7d3c98}.k11{--bg:#8fc31f;--fg:#16290a;--bd:#8fc31f}
+.k99{--bg:#888;--fg:#fff;--bd:#888}
+.num-img{height:26px;width:auto;vertical-align:middle;flex:none}
+.operator-switch{display:flex;gap:8px;padding:12px 12px 0}
+.operator-switch .chip{font-size:14px;padding:8px 18px}
+/* ボトムシート */
+.overlay.sheet{align-items:flex-end;padding:0}
+.overlay.sheet .dialog{max-width:640px;width:100%;max-height:92vh;border-radius:28px 28px 0 0}
+.sheet-handle{width:44px;height:5px;border-radius:3px;background:var(--md-outline-variant);margin:10px auto 0}
+.sheet-head{padding:14px 20px 16px;color:#fff}
+.sheet-head .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sheet-head h2{font-size:24px;font-weight:700}
+.sheet-head .meta{font-size:13px;opacity:.92;margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.type-chip{background:var(--bg);color:var(--fg);border:2px solid var(--bd);border-radius:999px;
+  padding:3px 12px;font-weight:700;font-size:13px}
+.crowd-card{margin:14px 20px 4px;padding:14px 16px}
+.timeline{padding:18px 20px 24px;position:relative}
+.tl-row{scroll-margin-top:24px}
+.pane-inner{max-width:760px;margin:0 auto}
+.loading{padding:48px 20px;text-align:center;color:var(--md-on-surface-variant);font-size:15px}
+.tl-row{display:grid;grid-template-columns:86px 22px 1fr auto;gap:8px;align-items:center;padding:7px 0;position:relative}
+.tl-row::before{content:"";position:absolute;left:96px;top:0;bottom:0;width:3px;background:var(--line-color,var(--md-outline-variant))}
+.tl-row .dot{width:13px;height:13px;border-radius:50%;background:var(--md-surface);border:3px solid var(--md-outline);
+  z-index:1;justify-self:center}
+.tl-row.stop .dot{border-color:var(--line-color)}
+.tl-row.next .dot{background:var(--line-color);box-shadow:0 0 0 5px var(--md-primary-container)}
+.tl-row.passed{opacity:.62}
+.tl-row .tm{font-variant-numeric:tabular-nums;font-size:14px;text-align:right;line-height:1.35}
+.tl-row .tm s{color:var(--md-on-surface-variant);font-size:12px;display:block}
+.tl-row .tm .est{color:var(--md-error);font-weight:700}
+.tl-row .nm{font-size:16px;font-weight:600}
+.tl-row.passing .nm{font-weight:400;color:var(--md-on-surface-variant);font-size:14px}
+.tl-row .tag{font-size:11px;color:var(--md-on-surface-variant);border:1px solid var(--md-outline-variant);
+  border-radius:999px;padding:1px 8px;white-space:nowrap}
+.tl-row .tag.next-tag{background:var(--md-primary);color:var(--md-on-primary);border-color:transparent;font-weight:700}
+/* ===== JRアプリ寄りオーバーライド =====
+   汎用Materialチップ/カードをやめ、JR東日本アプリの文法（帯・盾型カード・下線タブ）に寄せる。
+   レイヤー順: loc-head(20) > dir-label(4) > train-card/branch-pill(3) > st-label(2) > loc-line(1) */
+:root{--band-alt:#e9edf1;--jr-card:#ffffff;--jr-card-sub:#5a646c}
+[data-theme="dark"]{
+  --md-surface:#141414;--md-on-surface:#f2f2f2;--md-on-surface-variant:#b9c2c9;
+  --md-surface-container-lowest:#1c1c1c;--md-surface-container-low:#1e1e1e;
+  --md-surface-container:#232323;--md-surface-container-high:#2a2a2a;--md-surface-container-highest:#333333;
+  --md-outline-variant:#3a3a3a;--band-alt:rgba(255,255,255,.05);
+  --jr-card:#f5f5f5;--jr-card-sub:#5a646c;
+}
+/* ヘッダー: 路線色の帯＋太字タイトル */
+.appbar{background:var(--md-surface);border-bottom:4px solid var(--line-color);padding:10px 8px 8px 16px}
+.appbar h1{font-size:21px;font-weight:800;letter-spacing:.01em}
+.appbar .subtitle{font-size:12.5px}
+/* バナー: 全幅ストリップ */
+.banner{margin:0;width:100%;border-radius:0;padding:10px 16px;font-weight:600;
+  border-left:6px solid var(--line-color);background:var(--md-surface-container)}
+.banner.yellow{background:#f7e3ac;border-left-color:#d9a400}
+.banner.red{background:var(--md-error-container);border-left-color:var(--md-error)}
+[data-theme="dark"] .banner.yellow{background:#4a3d10;color:#ffe9a8}
+/* 事業者切替・路線タブ: 下線式タブ */
+.operator-switch{gap:0;padding:0 8px;border-bottom:1px solid var(--md-outline-variant)}
+.operator-switch .chip{border:0;border-radius:0;background:none;padding:11px 18px;font-size:15px;
+  color:var(--md-on-surface-variant);box-shadow:inset 0 -3px 0 transparent}
+.operator-switch .chip[aria-pressed="true"]{background:none;color:var(--md-on-surface);font-weight:800;
+  box-shadow:inset 0 -3px 0 var(--line-color)}
+.segmented{border:0;border-radius:0;margin:0;border-bottom:1px solid var(--md-outline-variant)}
+.segmented button{padding:12px 4px;font-size:15px;color:var(--md-on-surface-variant);
+  box-shadow:inset 0 -3px 0 transparent}
+.segmented button+button{border-left:0}
+.segmented button[aria-pressed="true"]{background:none;color:var(--md-on-surface);font-weight:800;
+  box-shadow:inset 0 -3px 0 var(--line-color)}
+.chip{border-radius:6px}
+.dir-chips .chip[aria-pressed="true"]{background:var(--line-color);color:#fff}
+/* 列車走行位置: レイヤー固定 */
+.loc-head{z-index:20;background:var(--md-surface);box-shadow:0 1px 0 var(--md-outline-variant);padding-bottom:0}
+.loc-wrap{margin:0;overflow:hidden}
+.loc-rows{position:relative;top:72px}
+.loc-line{top:20px;bottom:20px;width:8px;margin-left:-4px;border-radius:4px;z-index:1}
+.dir-label{z-index:4}
+.dir-label span{background:rgba(38,38,38,.85);color:#fff;border-radius:6px;padding:6px 18px;
+  font-size:13.5px;box-shadow:none}
+.st-row .band{z-index:0}
+.st-label{z-index:2}
+.st-label .nm{font-size:18px;font-weight:800}
+.st-label .num{background:var(--jr-card);border-width:2px;border-radius:4px}
+.st-dot{width:13px;height:13px;margin:-6.5px 0 0 -6.5px;border-width:3px;z-index:2}
+.branch-pill{z-index:3;border-radius:999px;background:var(--md-surface)}
+.branch-curve{z-index:1}
+/* 列車カード: 白地の盾型（進行方向に尖る） */
+.train-card{z-index:3;width:100px;filter:drop-shadow(0 3px 6px rgba(0,0,0,.45))}
+.train-card .tip{display:none}
+.train-card .body{background:var(--jr-card);border:0;border-radius:0;overflow:hidden}
+.train-card.up .body{clip-path:polygon(50% 0,100% 16%,100% 100%,0 100%,0 16%)}
+.train-card.down .body{clip-path:polygon(0 0,100% 0,100% 84%,50% 100%,0 84%)}
+.train-card .band{border:0;padding:6px 3px;font-size:13px;font-weight:800;line-height:1.3}
+.train-card.down .band{border:0}
+.train-card .sub{color:var(--jr-card-sub);padding:6px 3px;font-size:11.5px;font-weight:600;min-height:34px;justify-content:center}
+.train-card.up .sub{padding-top:20px}
+.train-card.down .sub{padding-bottom:20px}
+.train-card .people i{background:#c8ced3}
+.train-card .people i.on{background:#3a7bd5}
+.delay-pill{background:#e60033;color:#fff;border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.train-card .delay-pill{margin:2px 0}
+/* 発車案内: カード羅列ではなく行リスト */
+.station-head{margin:0;width:100%;border-radius:0;box-shadow:none;background:var(--md-surface);
+  border-bottom:1px solid var(--md-outline-variant);border-left:6px solid var(--line-color);padding:14px 16px}
+.station-head .nm{font-size:26px;font-weight:800}
+.dir-chips{padding:10px 12px 2px}
+.summary{margin:10px 0 0;border-radius:0;box-shadow:none;background:var(--md-surface-container-low);
+  border-top:1px solid var(--md-outline-variant);border-bottom:1px solid var(--md-outline-variant)}
+.depart-list{padding:0 0 24px;gap:0}
+.depart-card{border-radius:0;box-shadow:none;background:transparent;
+  border-bottom:1px solid var(--md-outline-variant)}
+.depart-card:nth-child(even){background:var(--band-alt)}
+.depart-main{grid-template-columns:112px 1fr auto;padding:12px 16px}
+.type-badge{border-radius:5px;min-height:0;padding:7px 6px;border-width:2px}
+.type-badge .dest{font-size:18px;font-weight:800}
+.depart-time{font-size:34px;font-weight:800}
+.depart-main .order{margin-top:4px}
+.guide-text{padding:0 16px 10px}
+.expand-hint{color:var(--md-on-surface-variant)}
+/* FAB: JR式の丸ボタン */
+.fab{border-radius:50%;background:#009e60;color:#fff;width:60px;height:60px}
+/* 下部ナビ: フラット帯 */
+#navbar{background:var(--md-surface);border-top:1px solid var(--md-outline-variant)}
+.nav-item .pill{border-radius:8px}
+.nav-item[aria-selected="true"] .pill{background:none;color:var(--line-color);box-shadow:inset 0 -3px 0 var(--line-color);border-radius:0}
+#navrail{background:var(--md-surface);border-right:1px solid var(--md-outline-variant)}
+/* 詳細シート: 路線色ヘッダー＋フラット */
+.overlay.sheet .dialog{border-radius:16px 16px 0 0;background:var(--md-surface)}
+.crowd-card{border-radius:8px;box-shadow:none;background:var(--md-surface-container-low);
+  border:1px solid var(--md-outline-variant)}
+.tl-row::before{width:5px;background:var(--line-color);opacity:.85}
+.tl-row .dot{border-color:var(--line-color)}
+/* 情報渋滞対策: 駅間170px・カード幅圧縮・影響帯を細く */
+.st-row .band{width:14px}
+.st-row .band.up{left:calc(56% - 22px)}.st-row .band.down{left:calc(56% + 8px)}
+.st-label{top:16px}
+.train-card{width:92px}
+.train-card.up{right:calc(44% + 12px)}
+.train-card.down{left:calc(56% + 12px)}
+.train-card .band{font-size:12px;padding:6px 2px;word-break:keep-all;overflow-wrap:anywhere}
+.train-card .sub{gap:3px}
+.train-card .delay-pill{font-size:11px;padding:0 7px}
+/* スタック表示（同一位置の複数列車）＋JR式カード構成 */
+.train-card{isolation:isolate}
+.stack-layer{position:absolute;inset:0;background:var(--bg);pointer-events:none}
+.train-card.up .stack-layer{clip-path:polygon(50% 0,100% 16%,100% 100%,0 100%,0 16%)}
+.train-card.down .stack-layer{clip-path:polygon(0 0,100% 0,100% 84%,50% 100%,0 84%)}
+.stack-count{position:absolute;top:-9px;right:-7px;z-index:2;background:var(--md-inverse-surface);
+  color:var(--md-inverse-on-surface);font-size:11px;font-weight:800;border-radius:999px;padding:2px 8px;
+  border:1.5px solid var(--md-surface);box-shadow:0 2px 6px rgba(0,0,0,.3)}
+.delay-bubble{position:absolute;left:50%;transform:translateX(-50%);z-index:2;background:#e60033;color:#fff;
+  font-size:11.5px;font-weight:800;border-radius:999px;padding:2px 9px;white-space:nowrap;
+  border:1.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.train-card.down .delay-bubble{top:-11px}
+.train-card.up .delay-bubble{bottom:-11px}
+.train-icon{width:34px;height:28px;color:var(--bd);display:block}
+.train-card .sub{gap:2px}
+.train-card .people i{width:4.5px}
+/* 親しみやすさ: 温かい基調・大きめ角丸・柔らかい影（グラデーション/絵文字には頼らない） */
+:root{--md-surface:#fbf7ef;--md-surface-container-low:#f5efe3;--md-surface-container:#efe7d8;
+  --md-surface-container-high:#e9dfcd;--band-alt:#f1eadd;
+  --md-shadow:0 2px 6px rgba(90,70,40,.10),0 8px 20px rgba(90,70,40,.08)}
+[data-theme="dark"]{--md-surface:#1d2126;--md-surface-container-low:#23282e;--md-surface-container:#272d34;
+  --md-surface-container-high:#2f363f;--band-alt:rgba(255,255,255,.045)}
+.appbar{border-bottom-width:5px}
+.banner{font-size:14.5px}
+.segmented button,.operator-switch .chip{transition:color .15s}
+.type-badge{border-radius:9px}
+.station-head .num{border-radius:8px}
+.chip{border-radius:999px;padding:7px 14px}
+.train-card{filter:drop-shadow(0 4px 8px rgba(60,45,20,.28))}
+[data-theme="dark"] .train-card{filter:drop-shadow(0 4px 9px rgba(0,0,0,.55))}
+.overlay.sheet .dialog{border-radius:24px 24px 0 0}
+.dialog{border-radius:24px}
+.search-box{border-radius:999px}
+.list-item{border-radius:14px}
+.empty{line-height:1.9}
+/* スクロールバー: テーマ連動・細め */
+:root{color-scheme:light}
+[data-theme="dark"]{color-scheme:dark}
+*{scrollbar-width:thin;scrollbar-color:var(--md-outline) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--md-outline);border-radius:999px;
+  border:2px solid var(--md-surface)}
+::-webkit-scrollbar-thumb:hover{background:var(--md-on-surface-variant)}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* ===== 列車詳細シート: JRアプリ移植文法（全事業者共通） ===== */
+.overlay.sheet .dialog{max-height:94vh}
+.sheet-head{padding:18px 20px 16px;position:relative}
+.sheet-head .row{gap:10px}
+.sheet-head h2{font-size:28px;font-weight:800;letter-spacing:.01em;line-height:1.2}
+.sheet-head .type-chip{border-radius:6px;padding:5px 12px;font-size:14px;font-weight:800;border-width:2px}
+.sheet-head .delay-pill{font-size:13px;padding:3px 12px}
+.sheet-head .meta{font-size:13.5px;margin-top:8px;gap:6px 14px;font-weight:600}
+.crowd-card{display:flex;align-items:center;gap:12px;margin:14px 16px 2px;padding:14px 16px;
+  border-radius:12px;background:var(--md-surface-container-low);border:1px solid var(--md-outline-variant)}
+.crowd-card .crowd-label{font-size:13px;font-weight:700;color:var(--md-on-surface-variant)}
+.crowd-card .crowd-word{font-size:17px;font-weight:800}
+.crowd-card .people i{width:7px}
+.crowd-card .people i:nth-child(1){height:10px}.crowd-card .people i:nth-child(2){height:14px}
+.crowd-card .people i:nth-child(3){height:17px}.crowd-card .people i:nth-child(4){height:14px}
+.crowd-card .people i:nth-child(5){height:10px}
+.crowd-card .crowd-note{margin-left:auto;font-size:11.5px;color:var(--md-on-surface-variant);text-align:right}
+.timeline{padding:14px 16px 28px}
+.tl-row{grid-template-columns:92px 24px 1fr auto;padding:9px 6px;border-radius:10px}
+.tl-row::before{left:103px;width:5px}
+.tl-row .dot{width:15px;height:15px;border-width:3.5px;background:var(--md-surface)}
+.tl-row.next{background:var(--md-primary-container)}
+[data-theme="dark"] .tl-row.next{background:rgba(255,255,255,.08)}
+.tl-row.next .nm{font-weight:800;font-size:17px}
+.tl-row .tm{font-size:15px;font-weight:600}
+.tl-row .tm s{color:var(--md-on-surface-variant);font-size:12.5px;font-weight:400}
+.tl-row .tm .est{color:#e60033;font-weight:800}
+.tl-row.passed{opacity:.55}
+.tl-row.passing .nm{font-size:14px}
+.tl-row .tag{font-weight:700}
+
+/* ===== ナンバリング テキストバッジ（素材が無い駅・路線記号） =====
+   Wikipedia Category:Japan rail station number templates の様式
+   （Template:JRH/JRS Station Numbering 実物: 白地・直径の約1/7の太い
+   路線色枠・円形・黒文字・font-weight:600・記号上段/番号下段）。
+   公式素材がある駅・路線は画像表示のまま、ここは素材なし専用。 */
+.num-badge{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;
+  box-sizing:border-box;width:max-content;height:30px;min-width:30px;padding:0 2px;border-radius:999px;
+  border:4px solid var(--nb,#1484c9);background:#fff;color:#000;
+  font-weight:600;line-height:1;font-size:12px;letter-spacing:0;vertical-align:middle;flex:none}
+.num-badge small{font-size:8px;font-weight:600;line-height:1.05;letter-spacing:.02em}
+.num-badge b{font-size:11.5px;font-weight:600;line-height:1.05}
+.num-badge.nb-sym{font-size:13px;font-weight:600}
+.num-badge.transfer-num{height:22px;min-width:22px;border-width:3px;font-size:9px}
+.num-badge.section-num{height:24px;min-width:24px;border-width:3px;font-size:11px}
+.num-badge.gray{filter:saturate(0)}
+.num-badge.small{transform:scale(.78)}
+.st-label .num-badge{margin-top:4px}
+.list-item .num-badge{flex:none}
+/* 詳細シート: ○の代わりにナンバリング、縦線中心に正確に合わせる */
+.tl-row{grid-template-columns:92px 46px 1fr auto}
+.tl-row::before{left:126.5px}
+.tl-num{display:flex;justify-content:center;align-items:center;position:relative;z-index:1}
+.tl-num .num-badge{box-shadow:0 0 0 3px var(--md-surface)}
+.tl-num .num-img{height:30px;filter:drop-shadow(0 0 3px var(--md-surface))}
+.tl-row.passing .tl-num{opacity:.75}
+.tl-row.passed .tl-num .num-badge{filter:saturate(0)}
+.tl-row.passed .tl-num .num-img{filter:grayscale(1);opacity:.65}
+/* 列車カード: 角丸のある盾型 */
+.train-card .body{clip-path:none;border-radius:16px;position:relative}
+.train-card.up .body{border-radius:16px 16px 13px 13px}
+.train-card.down .body{border-radius:13px 13px 16px 16px}
+.train-card .body::after{content:"";position:absolute;left:50%;width:18px;height:18px;
+  transform:translateX(-50%) rotate(45deg);border-radius:4px;z-index:-1}
+.train-card.up .body::after{top:-7px;background:var(--bg)}
+.train-card.down .body::after{bottom:-7px;background:var(--jr-card)}
+.stack-layer{clip-path:none!important;border-radius:16px}
+/* 操作系UI: Material 3 */
+.segmented{display:inline-flex;background:var(--md-surface-container);border:1px solid var(--md-outline-variant);
+  border-radius:999px;padding:3px;gap:2px;margin:10px 12px}
+.segmented button{border-radius:999px;padding:8px 16px;font-weight:600;color:var(--md-on-surface-variant)}
+.segmented button[aria-pressed="true"]{background:var(--md-secondary-container,#cfe3f5);color:var(--md-on-surface)}
+.operator-switch{display:flex;gap:6px;padding:12px 12px 0;flex-wrap:wrap}
+.operator-switch .chip{border:1px solid var(--md-outline-variant);background:transparent;border-radius:999px;
+  padding:8px 16px;font-weight:600;color:var(--md-on-surface-variant)}
+.operator-switch .chip[aria-pressed="true"]{background:var(--md-secondary-container,#cfe3f5);color:var(--md-on-surface);border-color:transparent}
+.chip{border:1px solid var(--md-outline-variant);border-radius:999px;padding:7px 14px;font-weight:600}
+.chip[aria-pressed="true"]{background:var(--md-secondary-container,#cfe3f5);border-color:transparent}
+.fab{border-radius:16px;width:56px;height:56px;background:var(--md-primary-container,#cfe3f5);
+  color:var(--md-on-surface);box-shadow:var(--md-shadow2);font-size:24px}
+.nav-item .pill{border-radius:999px;padding:3px 16px}
+.nav-item[aria-selected="true"] .pill{background:var(--md-secondary-container,#cfe3f5);box-shadow:none;color:var(--md-on-surface)}
+.switch{width:52px;height:32px;border-radius:999px;border:2px solid var(--md-outline);position:relative;background:var(--md-surface-container-highest)}
+.switch::after{content:"";position:absolute;top:50%;left:6px;width:16px;height:16px;border-radius:50%;
+  background:var(--md-outline);transform:translateY(-50%);transition:.2s}
+.switch[aria-checked="true"]{background:var(--md-primary);border-color:var(--md-primary)}
+.switch[aria-checked="true"]::after{left:26px;width:24px;height:24px;background:#fff}
+.btn-text{border-radius:999px}
+.search-box{border-radius:999px;background:var(--md-surface-container-high)}
+.branch-pill{border-radius:999px;font-weight:700}
+
+/* ===== 最終調整: JR式カード / M3セグメンテッド / ナンバリング ===== */
+/* 列車カード: 最初のJR式（上部に種別色帯・混雑・列車アイコン・遅延吹き出し） */
+.train-card{width:108px}
+.train-card .body{border-radius:16px;overflow:hidden;position:relative;background:var(--jr-card,#fff)}
+.train-card.up .body{border-radius:16px}
+.train-card.down .body{border-radius:16px}
+.train-card .band{padding:7px 4px 6px;line-height:1.25;text-align:center}
+.train-card .band-main{display:block;font-size:13.5px;font-weight:800;white-space:nowrap;letter-spacing:-.02em}
+.train-card .band.long .band-main{font-size:12px}
+.train-card .band.xlong .band-main{font-size:11px}
+.train-card .band-cars{display:block;font-size:12.5px;font-weight:700;margin-top:1px}
+.train-card .sub{padding:6px 4px 8px;min-height:0;gap:4px;font-size:11.5px;font-weight:700;color:#4a545c}
+.train-card.up .sub{padding-top:6px}
+.train-card.down .sub{padding-bottom:16px}
+.train-card .people{gap:2px}
+.train-card .people i{width:6px;background:#9aa3ab;border-radius:3px 3px 0 0}
+.train-card .people i.on{background:#1565c0}
+.train-card .people i:nth-child(1){height:9px}.train-card .people i:nth-child(2){height:13px}
+.train-card .people i:nth-child(3){height:16px}.train-card .people i:nth-child(4){height:13px}
+.train-card .people i:nth-child(5){height:9px}
+.train-icon{width:42px;height:35px}
+.stack-layer{border-radius:16px}
+/* M3セグメンテッドボタン（事業者・路線切替共通） */
+.segmented,.operator-switch{display:flex;align-items:stretch;margin:10px 12px;padding:0;gap:0;
+  border:1px solid var(--md-outline);border-radius:999px;overflow:hidden;background:transparent}
+.segmented button,.operator-switch .chip{flex:1 1 0;min-width:0;height:40px;padding:0 6px;border:0;border-radius:0;
+  background:transparent;box-shadow:none;color:var(--md-on-surface);font-size:14px;font-weight:500;
+  display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.segmented button+button,.operator-switch .chip+.chip{border-left:1px solid var(--md-outline)}
+.segmented button[aria-pressed="true"],.operator-switch .chip[aria-pressed="true"]{
+  background:var(--md-secondary-container,#cfe3f5);color:var(--md-on-secondary-container,#10243a);font-weight:600;box-shadow:none}
+.segmented button[aria-pressed="true"]::before,.operator-switch .chip[aria-pressed="true"]::before{
+  content:"✓";font-weight:800;font-size:14px;flex:none}
+/* ナンバリングSVG / 灰色化は彩度で */
+.num-svg{display:inline-flex;flex:none;vertical-align:middle}
+.num-svg svg{height:30px;width:30px;display:block}
+.st-label .num-svg{margin-top:4px}
+.st-label .num-svg svg{height:28px;width:28px}
+.station-head .num-svg svg{height:40px;width:40px}
+.list-item .num-svg svg{height:32px;width:32px}
+.tl-num .num-svg svg{height:34px;width:34px;filter:drop-shadow(0 0 3px var(--md-surface))}
+.tl-row.passed{opacity:1}
+.tl-row.passed .nm,.tl-row.passed .tm{color:var(--md-on-surface-variant)}
+.tl-row.passed .tl-num .num-svg,.tl-row.passed .tl-num .num-img{filter:saturate(0);opacity:1}
+.tl-row.passing .tl-num .num-img{height:20px;filter:saturate(0)}
+.tl-row.passed .tl-num .num-badge{filter:saturate(0)}
+.tl-row.passing .tl-num{opacity:1;transform:scale(.58);filter:saturate(0)}
+.num-badge.gray{filter:saturate(0)}
+
+/* ===== Material 3 寸法・タイポグラフィ厳密化 ===== */
+.segmented,.operator-switch{height:40px}
+.segmented button,.operator-switch .chip{height:40px;font-size:14px;line-height:20px;letter-spacing:.1px}
+.segmented button[aria-pressed="true"]::before,.operator-switch .chip[aria-pressed="true"]::before{font-size:18px}
+.chip{height:32px;padding:0 16px;font-size:14px;line-height:20px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.dir-chips{display:flex;flex-wrap:wrap;gap:8px}
+.fab{width:56px;height:56px;border-radius:16px;font-size:24px}
+.switch{width:52px;height:32px;flex:none}
+.search-box{height:56px;border-radius:28px;margin:12px;padding:0 16px}
+.search-box input{font-size:16px;line-height:24px}
+#navbar{min-height:80px}
+.nav-item{font-size:12px;line-height:16px}
+.nav-item .pill{width:64px;height:32px;font-size:20px}
+#navrail .nav-item .pill{width:56px;height:32px}
+.branch-stack{position:absolute;right:10px;top:calc(50% + 6px);z-index:4;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.branch-stack .branch-pill{position:static}
+.branch-pill{font-size:12px;line-height:16px;padding:6px 12px;white-space:nowrap}
+
+.mi{fill:currentColor;vertical-align:middle;flex:none;display:inline-block}
+.nav-item .pill .mi{width:24px;height:24px}
+.star .mi{width:22px;height:22px}
+.search-box .mi{color:var(--md-on-surface-variant)}
+.segmented button[aria-pressed="true"]::before,.operator-switch .chip[aria-pressed="true"]::before{
+ content:"";width:18px;height:18px;flex:none;background:currentColor;
+ -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'/%3E%3C/svg%3E") center/contain no-repeat;
+ mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'/%3E%3C/svg%3E") center/contain no-repeat}
+
+/* 発車案内: 1行目=時刻主役、2行目=種別バッジ+ナンバリング+行先 */
+.depart-main{display:block;width:100%;text-align:left;background:none;border:none;padding:14px 16px 10px;cursor:pointer;color:inherit;font:inherit}
+.depart-row1{display:flex;align-items:baseline;gap:12px}
+.depart-time{font-size:30px;font-weight:700;line-height:36px;letter-spacing:.5px}
+.depart-time .suffix{font-size:14px;font-weight:500;color:var(--md-on-surface-variant)}
+.depart-sub{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--md-on-surface-variant)}
+.depart-row1 .order{margin-left:auto;font-size:12px;color:var(--md-on-surface-variant);white-space:nowrap}
+.depart-row2{display:flex;align-items:center;gap:8px;margin-top:8px;min-height:36px}
+.type-badge{display:inline-flex;align-items:center;height:32px;padding:0 14px;border-radius:10px;
+ font-size:16px;font-weight:700;white-space:nowrap;background:var(--bg,#666);color:var(--fg,#fff);
+ border:2px solid var(--bd,var(--bg,#666))}
+.dest-name{font-size:20px;font-weight:700;line-height:26px}
+.depart-row2 .num-svg svg{width:32px;height:32px}
+.depart-row2 .num-img.dest-num,.depart-row2 img.num-img{height:34px}
+.depart-meta{display:flex;gap:8px;align-items:center;font-size:14px;white-space:nowrap}
+.stops-area .timeline{padding:4px 8px 8px}
+
+.train-card{width:88px}
+.train-card .body{border-radius:13px}
+.train-card.up .body{padding-top:9px}
+.train-card.down .body{padding-bottom:9px}
+.train-card .body::after{width:14px;height:14px;z-index:-1}
+.train-card.up .body::after{top:-5px}
+.train-card.down .body::after{bottom:-5px}
+.train-card .band{padding:5px 3px 4px}
+.train-card .band-main{font-size:12px}
+.train-card .band.long .band-main{font-size:11px}
+.train-card .band.xlong .band-main{font-size:10px}
+.train-card .band-cars{font-size:11px}
+.train-card .sub{padding:4px 3px 5px;gap:2px;font-size:10.5px}
+.train-card.up .sub{padding-top:4px}
+.train-card.down .sub{padding-bottom:5px}
+.train-icon{width:30px;height:25px}
+.train-card .people i{width:5px}
+.train-card .people i:nth-child(1){height:7px}.train-card .people i:nth-child(2){height:10px}
+.train-card .people i:nth-child(3){height:13px}.train-card .people i:nth-child(4){height:10px}
+.train-card .people i:nth-child(5){height:7px}
+.delay-bubble{font-size:10.5px;padding:1px 7px}
+.train-card.down .delay-bubble{top:-9px}
+.train-card.up .delay-bubble{bottom:-9px}
+#pane-home{display:none}
+#pane-home.active{display:block}
+body[data-view="home"] #pane-depart,body[data-view="home"] #pane-location{display:none}
+#pane-lines{display:none}#pane-lines.active{display:block}
+body[data-view="lines"] #pane-location{display:none}
+@media(min-width:1024px){body[data-view="lines"] #pane-location{display:block}}
+.operator-bars{display:flex;flex-wrap:wrap;gap:0 4px}
+.branch-pill.static{opacity:.55;box-shadow:none;border-style:dashed}
+.home-wrap{max-width:640px;margin:0 auto;padding:20px 16px 40px}
+.home-title{font-size:22px;font-weight:800;margin:8px 0 4px}
+.home-sub{color:var(--md-on-surface-variant);font-size:13.5px;margin:0 0 18px}
+.home-cards{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.home-card{display:flex;align-items:center;gap:14px;text-align:left;width:100%;background:var(--md-surface-container-low);border:1px solid var(--md-outline-variant);border-radius:16px;padding:16px;cursor:pointer;color:var(--md-on-surface)}
+.home-card-bar{width:8px;align-self:stretch;border-radius:4px;background:var(--op-color)}
+.home-card-main{display:flex;flex-direction:column;gap:2px;flex:1}
+.home-card-name{font-size:18px;font-weight:800}
+.home-card-desc{font-size:13px;color:var(--md-on-surface-variant)}
+.home-card-current{font-size:12px;font-weight:700;color:var(--op-color)}
+.home-my{display:flex;flex-wrap:wrap;gap:8px}
+.home-my-item{display:flex;align-items:center;gap:8px;background:var(--md-surface-container-low);border:1px solid var(--md-outline-variant);border-left:5px solid;border-radius:12px;padding:10px 14px;cursor:pointer;color:var(--md-on-surface);text-align:left}
+.operator-bar{display:flex;align-items:center;gap:8px;margin:10px 12px;padding:8px 12px;background:var(--md-surface-container-low);border:1px solid var(--md-outline-variant);border-radius:999px;cursor:pointer;color:var(--md-on-surface);font-size:14px;font-weight:700}
+.titles{cursor:pointer}
+
+/* ===== ナンバリング見た目サイズ正規化（停車駅タイムライン） =====
+   基準: 私鉄角型（SO/KO/IN等）30px、小田急SVG 34px。
+   地下鉄丸型（都営A/E/I/S等）は小さく見えるため気持ち大きめ34px、
+   JRは画像上下余白（実効76%）を補正して38px（実効約29px）で揃える。
+   通過駅は停車の78%＋彩度ゼロ（従来は高さ20px×scale.58の二重縮小で実効約12pxだった）。 */
+.tl-num .num-img{height:30px}
+.tl-num .num-img.num-subway{height:34px}
+.tl-num .num-img.num-jr{height:38px}
+.tl-num .num-badge.num-subway{transform:scale(1.13)}
+.tl-row.passing .tl-num{opacity:1;transform:scale(.78);filter:saturate(0)}
+.tl-row.passing .tl-num .num-img{height:30px;filter:saturate(0)}
+.tl-row.passing .tl-num .num-img.num-subway{height:34px}
+.tl-row.passing .tl-num .num-img.num-jr{height:38px}
+.transfer-wrap{display:flex;align-items:flex-start;gap:8px;padding:8px 16px 0}
+.transfer-label{font-size:12px;font-weight:700;color:var(--md-on-surface-variant,#666);padding-top:8px;flex:none}
+.transfer-wrap{display:flex;align-items:center;gap:6px;margin:4px 0}
+.transfer-label{font-size:11px;opacity:.6;flex:none}
+.transfer-chips{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px}
+.transfer-chips::-webkit-scrollbar{display:none}
+.transfer-chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;flex:none;padding:4px 10px;min-height:32px;white-space:nowrap}
+.transfer-num{height:22px;width:auto}
+
+/* 東京メトロ直通系統: 区間色の縦線と区間名 */
+.loc-seg{position:absolute;left:56%;width:8px;margin-left:-4px;border-radius:4px;z-index:1}
+.seg-label{display:block;margin-top:4px;font-size:11px;font-weight:700;color:var(--seg)}
+
+/* ===== 種別バッジ固定幅（最長種別に合わせ、短い種別も同じ幅） ===== */
+.type-badge{width:112px;flex:none;box-sizing:border-box}
+.type-badge .tn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet-head .type-chip{display:inline-flex;align-items:center;justify-content:center;
+  width:112px;box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.depart-main{grid-template-columns:112px 1fr auto}
+/* ===== 列車カード: 駅ラベル干渉・乱れ時密度対策 ===== */
+.train-card{width:86px;z-index:3}
+.train-card.up{right:calc(44% + 8px)}
+.train-card.down{left:calc(56% + 8px)}
+.train-card .band{padding:6px 2px 5px}
+.train-card .band-main{font-size:12.5px;letter-spacing:0;text-align:center}
+.train-card .band.long .band-main{font-size:11.5px}
+.train-card .band.xlong .band-main{font-size:10.5px}
+.train-card .band-cars{font-size:11.5px}
+.train-card .sub{padding:5px 2px 7px;font-size:11px;gap:3px}
+.train-card.down .sub{padding-bottom:12px}
+.train-icon{width:34px;height:28px}
+.st-label{max-width:29%;z-index:2}
+.st-label .nm{font-size:16px}
+.branch-pill{z-index:2;top:calc(50% + 52px);font-size:11.5px;padding:4px 10px}
+.delay-bubble{left:6px;transform:none;font-size:11px;padding:2px 7px}
+.stack-count{top:-9px;right:-6px;font-size:10.5px;padding:2px 7px}
+@media (max-width:430px){
+ .train-card{width:80px}
+ .train-card .band-main{font-size:12px}
+ .st-label .nm{font-size:15px}
+}
+
+/* ===== 走行位置 配置組み直し（JRタイルモデル寄せ） =====
+   駅名ラベルは最前面＋背景で保護、分岐ピルはカードの下層・駅間下部、
+   カードは線の左右タイル内に収める。 */
+.st-label{z-index:4;background:color-mix(in srgb,var(--md-surface) 88%,transparent);
+  border-radius:10px;padding:4px 8px 5px 6px;left:6px}
+.st-dot{z-index:2}
+.branch-stack{top:calc(50% + 56px);z-index:2;max-width:38%}
+.branch-stack .branch-pill{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.branch-pill{max-width:38%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.train-card{width:82px}
+.train-card .sub{min-height:30px}
+@media (max-width:430px){.train-card{width:78px}}
+
+/* カード帯・My駅チップのナンバリング */
+.train-card .band-num{display:flex;justify-content:center;line-height:0;margin-bottom:2px}
+.train-card .band-num .num-img{height:20px;width:auto}
+.train-card .band-num .num-svg svg{width:20px;height:20px}
+.train-card .band-num .num-badge{transform:scale(.78);transform-origin:center}
+.MuiChip-icon .num-img{height:24px;width:auto}
+.MuiChip-icon .num-svg svg{width:24px;height:24px}
+
+/* ===== 走行位置カード: 進行方向で情報順序を反転（JRアプリ式） =====
+   上りは帯（進行方向側=上）→混雑/アイコン/列番、下りは
+   列番/アイコン/混雑→帯（進行方向側=下）。DOM順序は
+   trainCardBodyHtml が方向で切り替え、sub内も下りだけ column-reverse で
+   鏡像にする。遅延ピルは帯と同じ進行方向側の外側に置く。 */
+.train-card .body{display:flex;flex-direction:column}
+.train-card .sub{display:flex;flex-direction:column;align-items:center}
+.train-card.up .sub{padding:5px 2px 7px}
+.train-card.down .sub{flex-direction:column-reverse;padding:7px 2px 5px}
+.train-card.up .body::after{background:var(--bg)}
+.train-card.down .body::after{background:var(--bg)}
+.train-card.up .delay-bubble{top:-9px;bottom:auto}
+.train-card.down .delay-bubble{top:auto;bottom:-9px}

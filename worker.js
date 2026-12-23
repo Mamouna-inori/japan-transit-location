@@ -1,0 +1,2952 @@
+// Cloudflare Worker: GitHub Pages から公式APIを叩くための最小プロキシ。
+// 小田急: 公式APIは公式アプリのオリジン以外に CORS を許可していないため、
+// ブラウザから直接 fetch できない。ここでサーバー側から取得して CORS を付けて返す。
+// x-api-key は公式WebアプリのJSに同梱された公開キーを実行時に抽出する（コードに書かない）。
+//
+// JR東日本: 列車位置JSONは User-ID 必須。Worker 自身がアプリと同じ登録APIで
+// 専用IDを1つ発行して保持する（env.JR_KV バインディングがあればKV、無ければメモリのみ）。
+// ID実値はコード・ログ・レスポンスに一切出さない。失効時（403→available確認→再登録→
+// 1回リトライ）のみ再登録し、連打防止の最小間隔を入れる。
+
+const APP_ORIGIN = "https://d2zwzqde6wo0xp.cloudfront.net";
+const API_ORIGIN = "https://d6oynijiy33tb.cloudfront.net";
+const ALLOWED = [
+  /^\/trains$/,
+  /^\/trains\/[0-9A-Za-z]+$/,
+  /^\/trains\/schedules\/(depart|stopsv2|departtime)$/,
+  /^\/service\/status_detail$/,
+  /^\/service\/status\/[01]$/,
+  /^\/master\/data$/,
+  /^\/master\/train_type_stoppings$/,
+  /^\/bus\/list$/,
+  /^\/stations\/[0-9A-Za-z]+$/,
+  // ロマンスカー（公式アプリのロマンスカータブ側）: 走行位置・発車案内・停車駅案内。
+  // 号数（train_name）と車形（romancecar_type）はこちら側にしか無い。
+  /^\/romancecars$/,
+  /^\/romancecars\/schedules\/(depart|stopsv2)$/,
+];
+
+// ロマンスカー系はクエリも厳格に検証し、正規化したクエリだけを上流へ渡す。
+// 位置は短く、発車案内（空席○△×を含む）は中程度、停車駅案内は長めにキャッシュする。
+const ROMANCE_CACHE_MS = {
+  "/romancecars": 15 * 1000,
+  "/romancecars/schedules/depart": 20 * 1000,
+  "/romancecars/schedules/stopsv2": 60 * 1000,
+};
+const romanceCache = new Map(); // pathname+正規化クエリ -> {at, body, status}
+
+function romanceQuery(url) {
+  const spec = {
+    "/romancecars": {
+      up_down: (v) => v === "01" || v === "10",
+      mode: (v) => v === "event",
+    },
+    "/romancecars/schedules/depart": {
+      station_code: (v) => /^[0-9]{3}$/.test(v),
+      up_down: (v) => v === "01" || v === "10",
+      direction: (v) => /^[1-6]$/.test(v),
+      mode: (v) => v === "event",
+    },
+    "/romancecars/schedules/stopsv2": {
+      train_code: (v) => /^[0-9A-Za-z]{1,8}$/.test(v),
+      up_down: (v) => v === "01" || v === "10",
+      direction: (v) => /^[1-6]$/.test(v),
+      time: (v) => /^[0-9]{1,6}$/.test(v),
+    },
+  }[url.pathname];
+  if (!spec) return null;
+  for (const key of url.searchParams.keys()) {
+    if (!(key in spec)) return null;
+  }
+  const q = new URLSearchParams();
+  for (const [key, check] of Object.entries(spec)) {
+    const all = url.searchParams.getAll(key);
+    if (all.length > 1) return null;
+    if (all.length === 0) {
+      if (key !== "mode") return null; // mode 以外は必須
+      continue;
+    }
+    if (!check(all[0])) return null;
+    q.set(key, all[0]);
+  }
+  return q;
+}
+
+async function handleRomance(request, url) {
+  const q = romanceQuery(url);
+  if (!q) return jsonResponse(request, { error: "bad request" }, 400);
+  const cacheMs = ROMANCE_CACHE_MS[url.pathname];
+  const cacheKey = url.pathname + "?" + q.toString();
+  const cached = romanceCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const key = await getKey();
+  const upstream = await fetch(API_ORIGIN + url.pathname + "?" + q.toString(), {
+    headers: { "x-api-key": key },
+  });
+  const body = await upstream.text();
+  if (upstream.ok) romanceCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+
+let cachedKey = null;
+let cachedAt = 0;
+
+async function getKey() {
+  if (cachedKey && Date.now() - cachedAt < 60 * 60 * 1000) return cachedKey;
+  const html = await (await fetch(APP_ORIGIN + "/trainlocation")).text();
+  const jsPath = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
+  if (!jsPath) throw new Error("app js not found");
+  const js = await (await fetch(APP_ORIGIN + jsPath)).text();
+  const m = js.match(/"x-api-key"\s*:\s*"([^"]+)"/) || js.match(/x-api-key[^A-Za-z0-9]{0,8}([A-Za-z0-9]{30,})/);
+  if (!m) throw new Error("api key not found");
+  cachedKey = m[1];
+  cachedAt = Date.now();
+  return cachedKey;
+}
+
+function corsHeaders(request) {
+  const origin = request.headers.get("Origin") || "*";
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Vary": "Origin",
+  };
+}
+
+function jsonResponse(request, body, status = 200, extra = {}) {
+  return new Response(typeof body === "string" ? body : JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...extra,
+      ...corsHeaders(request),
+    },
+  });
+}
+
+/* ===== JR東日本 ===== */
+const JR_FD = "https://FrontDoorEndPoint01-fheefececgbugmbf.z01.azurefd.net/api/getresource";
+const JR_COM = "https://jreapp-apgw.cloudrail.jp/com/api";
+const JR_APP_HEADERS = {
+  "Platform": "android",
+  "Application-Identifier": "jp.co.jreast",
+  "Client-Version": "1045",
+  "X-Yamachan-Version": "19",
+  "User-Agent": "okhttp/4.12.0",
+  "Content-Type": "application/json",
+};
+const JR_UA = "JR%E6%9D%B1%E6%97%A5%E6%9C%AC%E3%82%A2%E3%83%97%E3%83%AA; Dalvik/2.1.0 (Linux; U; Android 16; Pixel 8 Build/AP1A.240405.002)";
+const JR_REGISTER_MIN_INTERVAL = 60 * 1000; // 再登録の連打防止
+const JR_TRAIN_CACHE_MS = 12 * 1000;
+const JR_VERSION_CACHE_MS = 12 * 60 * 60 * 1000;
+
+let jrId = null; // {userId, displayId, registeredAt}
+let jrIdLoaded = false;
+let jrRegisterPromise = null;
+let jrLastRegisterAttempt = 0;
+let jrLastReregisterAttempt = 0;
+const jrVersionCache = {}; // system -> {at, transactionUrl, masterVersion}
+const jrTrainCache = new Map(); // screenCode -> {at, body}
+
+async function jrLoadId(env) {
+  if (jrId) return jrId;
+  if (!jrIdLoaded) {
+    jrIdLoaded = true;
+    if (env && env.JR_KV) {
+      try {
+        const raw = await env.JR_KV.get("jr_user_id");
+        if (raw) jrId = JSON.parse(raw);
+      } catch (e) { /* KV読み取り失敗時はメモリ運用に落とす */ }
+    }
+  }
+  return jrId;
+}
+
+async function jrRegister(env, force) {
+  if (jrRegisterPromise) return jrRegisterPromise;
+  const now = Date.now();
+  if (!force && jrId) return jrId;
+  // 連打防止: 初回登録と失効時再登録で別々に最小間隔を見る
+  // （初回登録直後に失効判定されても再登録できるようにするため）
+  if (force) {
+    if (now - jrLastReregisterAttempt < JR_REGISTER_MIN_INTERVAL) {
+      throw new Error("jr reregister throttled");
+    }
+    jrLastReregisterAttempt = now;
+  } else if (now - jrLastRegisterAttempt < JR_REGISTER_MIN_INTERVAL) {
+    throw new Error("jr register throttled");
+  }
+  jrLastRegisterAttempt = now;
+  jrRegisterPromise = (async () => {
+    const r = await fetch(JR_COM + "/userinfo/register", {
+      method: "POST",
+      headers: JR_APP_HEADERS,
+      body: JSON.stringify({ osType: "android" }),
+    });
+    if (!r.ok) throw new Error("jr register failed: " + r.status);
+    const data = await r.json();
+    if (!data.userId) throw new Error("jr register: no userId");
+    jrId = { userId: data.userId, displayId: data.displayId || "", registeredAt: new Date().toISOString() };
+    if (env && env.JR_KV) {
+      try { await env.JR_KV.put("jr_user_id", JSON.stringify(jrId)); } catch (e) { /* 保存失敗でもメモリで継続 */ }
+    }
+    return jrId;
+  })();
+  try {
+    return await jrRegisterPromise;
+  } finally {
+    jrRegisterPromise = null;
+  }
+}
+
+async function jrEnsureId(env) {
+  const id = await jrLoadId(env);
+  if (id) return id;
+  return jrRegister(env, false);
+}
+
+async function jrCheckAvailable(userId) {
+  try {
+    const r = await fetch(JR_COM + "/userinfo/available", {
+      method: "POST",
+      headers: JR_APP_HEADERS,
+      body: JSON.stringify({ userId }),
+    });
+    return r.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function jrFetchResource(env, name) {
+  const doFetch = async () => {
+    const id = await jrEnsureId(env);
+    return fetch(JR_FD + "?name=" + encodeURIComponent(name), {
+      headers: { "User-ID": id.userId, "User-Agent": JR_UA },
+    });
+  };
+  let r = await doFetch();
+  if (r.status === 403 && jrId) {
+    // 失効判定: available が無効なら再登録して1回だけリトライ。
+    // 有効なのに403なら遮断要因が別なので再登録を繰り返さない。
+    const available = await jrCheckAvailable(jrId.userId);
+    if (!available) {
+      jrId = null;
+      await jrRegister(env, true);
+      r = await doFetch();
+    }
+  }
+  return r;
+}
+
+async function jrTransactionUrl(env, system) {
+  const cached = jrVersionCache[system];
+  if (cached && Date.now() - cached.at < JR_VERSION_CACHE_MS) return cached;
+  const r = await jrFetchResource(env, system + "/version/version.json");
+  if (!r.ok) throw new Error("jr version failed: " + r.status);
+  const ver = await r.json();
+  const entry = {
+    at: Date.now(),
+    transactionUrl: ver?.transaction?.current?.url || "",
+    masterVersion: ver?.screenDefMaster?.current?.version || "",
+  };
+  if (!entry.transactionUrl) throw new Error("jr version: no transaction url");
+  jrVersionCache[system] = entry;
+  return entry;
+}
+
+async function handleJr(request, env, url) {
+  if (url.pathname === "/jr/health") {
+    const id = await jrLoadId(env);
+    return jsonResponse(request, {
+      ok: true,
+      hasId: !!id,
+      registeredAt: id ? id.registeredAt || null : null,
+      kv: !!(env && env.JR_KV),
+      masterVersions: {
+        jrelines: jrVersionCache.jrelines?.masterVersion || null,
+        yamanote: jrVersionCache.yamanote?.masterVersion || null,
+      },
+    });
+  }
+  const m = url.pathname.match(/^\/jr\/train\/([0-9]+(?:-[0-9]+)?)$/);
+  if (!m) return jsonResponse(request, { error: "not allowed" }, 404);
+  const code = m[1];
+  const cached = jrTrainCache.get(code);
+  if (cached && Date.now() - cached.at < JR_TRAIN_CACHE_MS) {
+    return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=12" });
+  }
+  const system = code === "68" ? "yamanote" : "jrelines";
+  const { transactionUrl } = await jrTransactionUrl(env, system);
+  const upstream = await jrFetchResource(env, transactionUrl + "train_" + code + ".json");
+  const body = await upstream.text();
+  if (upstream.ok) jrTrainCache.set(code, { at: Date.now(), body });
+  return jsonResponse(request, body, upstream.status, { "Cache-Control": "public, max-age=12" });
+}
+
+/* ===== 都営地下鉄（NAVITIME列車位置） =====
+   公式ページ用APIはCORSが公式オリジン固定のためWorkerで中継する。認証不要。 */
+const TOEI_CACHE_MS = 8 * 1000;
+const toeiCache = new Map(); // lineId -> {at, body}
+async function handleToei(request, url) {
+  const sm = url.pathname.match(/^\/toei\/stops\/([1-4])$/);
+  if (sm) {
+    const trainNo = url.searchParams.get("train_no") || "";
+    const positionId = url.searchParams.get("position_id") || "";
+    const positionDirection = url.searchParams.get("position_direction") || "";
+    const stationId = url.searchParams.get("station_id") || "4254";
+    if (!/^[0-9A-Za-z-]{1,16}$/.test(trainNo) || !/^[0-9]{1,6}$/.test(positionId) ||
+        !/^(left|right)$/.test(positionDirection) || !/^[0-9]{1,8}$/.test(stationId)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const date = new Date(Date.now() + 9 * 3600 * 1000).toISOString().replace("Z", "+09:00");
+    const q = new URLSearchParams({ lang: "ja", train_no: trainNo, date,
+      position_id: positionId, position_direction: positionDirection });
+    const upstream = await fetch(
+      "https://toei.navitime.biz/stops/" + stationId + "/" + sm[1] + "?" + q,
+      { headers: { "Accept": "application/json" } });
+    const body = await upstream.text();
+    return jsonResponse(request, body, upstream.status, { "Cache-Control": "public, max-age=15" });
+  }
+  const m = url.pathname.match(/^\/toei\/train\/([1-4])$/);
+  if (!m) return jsonResponse(request, { error: "not allowed" }, 404);
+  const lineId = m[1];
+  const cached = toeiCache.get(lineId);
+  if (cached && Date.now() - cached.at < TOEI_CACHE_MS) {
+    return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=8" });
+  }
+  const upstream = await fetch(
+    "https://toei.navitime.biz/train/positions/" + lineId + "?lang=ja",
+    { headers: { "Accept": "application/json" } }
+  );
+  const body = await upstream.text();
+  if (upstream.ok) toeiCache.set(lineId, { at: Date.now(), body });
+  return jsonResponse(request, body, upstream.status, { "Cache-Control": "public, max-age=8" });
+}
+
+
+/* ===== 京急・TX（CORSなしのためWorker中継） =====
+   京急: app-kq.net/api、TX: external-data.tx-app.com。認証不要（実測）。
+   列車位置は短キャッシュ、停車駅時刻は長めキャッシュで上流負荷を抑える。 */
+const relayCache = new Map(); // key -> {at, body, status}
+async function relayJson(request, cacheKey, upstreamUrl, cacheMs) {
+  const cached = relayCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const upstream = await fetch(upstreamUrl, {
+    headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0" },
+  });
+  const body = await upstream.text();
+  if (upstream.ok) relayCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+async function handleKeikyu(request, url) {
+  if (url.pathname === "/keikyu/train") {
+    return relayJson(request, "keikyu:train", "https://app-kq.net/api/train", 10 * 1000);
+  }
+  if (url.pathname === "/keikyu/status") {
+    return relayJson(request, "keikyu:status",
+      "https://app-kq.net/api/serviceStatus/ekitan", 60 * 1000);
+  }
+  const m = url.pathname.match(/^\/keikyu\/timetable\/(8201|8301|8401|8501|8601)-([01])-([0-9A-Za-z]{1,12})$/);
+  if (!m) return jsonResponse(request, { error: "not allowed" }, 404);
+  return relayJson(request, "keikyu:tt:" + m[1] + "-" + m[2] + "-" + m[3],
+    `https://app-kq.net/api/locationTimetable/${m[1]}-${m[2]}-${m[3]}`, 300 * 1000);
+}
+async function handleTx(request, url) {
+  if (url.pathname === "/tx/trains") {
+    return relayJson(request, "tx:trains",
+      "https://external-data.tx-app.com/tid/trains.json?" + Date.now(), 10 * 1000);
+  }
+  if (url.pathname === "/tx/status") {
+    return relayJson(request, "tx:status",
+      "https://external-data.tx-app.com/status.json", 60 * 1000);
+  }
+  const m = url.pathname.match(/^\/tx\/stops\/(\d{4}-\d{2}-\d{2})\/([0-9A-Za-z]{1,12})$/);
+  if (!m) return jsonResponse(request, { error: "not allowed" }, 404);
+  return relayJson(request, "tx:stops:" + m[1] + ":" + m[2],
+    `https://external-data.tx-app.com/stop_stations/${m[1]}/${m[2]}.json?${Date.now()}`,
+    300 * 1000);
+}
+
+
+/* ===== 東武（列車在線位置ページのHTMLをJSON化して中継） =====
+   公式ページはサーバーレンダリングHTML（認証不要、CORSなし）。
+   路線コード: 1=スカイツリーライン 2=伊勢崎線 4=日光線 8=アーバンパークライン
+   16=亀戸線 32=大師線 4096=東上線 8192=越生線。
+   列車は stationBlock（駅）/ stationArea・stationSpace（駅間）の中に
+   trainPosition1=上り / trainPosition2=下り として埋め込まれる。
+   種別・行先・遅延のみで、列番・両数・時刻はページに無い。 */
+const TOBU_CODES = [1, 2, 4, 8, 16, 32, 4096, 8192];
+const tobuCache = new Map(); // code -> {at, body}
+function parseTobu(html) {
+  const timeM = html.match(/(\d+)時(\d+)分の運行情報/);
+  const trains = [];
+  // 駅ブロックと駅間ブロックを出現順に走査する
+  const segRe = /<div class="station(Block|Area|Space)[^"]*"/g;
+  const segs = [];
+  let m;
+  while ((m = segRe.exec(html))) segs.push({ kind: m[1], at: m.index });
+  let stationIdx = -1;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = html.slice(segs[i].at, i + 1 < segs.length ? segs[i + 1].at : html.length);
+    if (segs[i].kind === "Block") {
+      // 亀戸線中間駅のように複数駅が1ブロックに圧縮される場合がある
+      stationIdx += Math.max(1, (seg.match(/class="stationName/g) || []).length);
+    }
+    const baseIdx = segs[i].kind === "Block" ? stationIdx : stationIdx + 0.5;
+    const trainRe = /trainPosition([12]) direction[12][^"]*">([\s\S]*?)(?=trainPosition[12] direction|$)/g;
+    let tm;
+    while ((tm = trainRe.exec(seg))) {
+      const body = tm[2];
+      const typeM = body.match(/<div class="trainName">\s*<span>([^<]*)<\/span>/);
+      const destM = body.match(/balloonDetailText">\s*([^<]*?)行き<br/);
+      if (!typeM || !destM) continue;
+      const delayM = body.match(/遅れ(\d+)分/);
+      // 駅間サブ位置（stationSpace1/2/3）で駅間内の寄りを補正
+      let idx = baseIdx;
+      if (segs[i].kind !== "Block") {
+        const before = seg.slice(0, tm.index);
+        const sub = [...before.matchAll(/stationSpace([123]) stationSpace/g)].pop();
+        if (sub) idx = stationIdx + [0.25, 0.5, 0.75][+sub[1] - 1];
+      }
+      trains.push({ idx, up: tm[1] === "1", type: typeM[1].trim(),
+        dest: destM[1].trim(), delay: delayM ? +delayM[1] : 0 });
+    }
+  }
+  return { time: timeM ? timeM[1].padStart(2, "0") + ":" + timeM[2].padStart(2, "0") : "",
+    stations: stationIdx + 1, trains };
+}
+async function handleTobu(request, url) {
+  const m = url.pathname.match(/^\/tobu\/line\/(\d+)$/);
+  if (!m || !TOBU_CODES.includes(+m[1])) {
+    return jsonResponse(request, { error: "not allowed" }, 404);
+  }
+  const code = m[1];
+  const cached = tobuCache.get(code);
+  if (cached && Date.now() - cached.at < 15 * 1000) {
+    return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=15" });
+  }
+  const upstream = await fetch(
+    "https://static.tobuspapp.jp/html/operation_tobupo/" + code + ".html",
+    { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+  const body = JSON.stringify(parseTobu(await upstream.text()));
+  tobuCache.set(code, { at: Date.now(), body });
+  return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=15" });
+}
+
+/* ===== 東急（Firestore trackings + REST） =====
+   走行位置は Firestore running/versions/v2.1/{line_id}/trackings。
+   未認証では読めないため、Worker が Firebase 匿名認証トークンを取得・保持する。
+   クライアントキーは env.TOKYU_FIREBASE_API_KEY（Workerシークレット）からのみ読む。
+   キー・トークン実値はコード・ログ・レスポンスに一切出さない。
+   REST（lines / stop_stations / tracking_detail）はアプリ形式UA必須・認証不要。
+   kd（こどもの国線）は trackings 未提供（空が返る）。tymm は ty と同一列車の別ビュー。 */
+const TOKYU_LINE_IDS = ["ty", "mg", "sh", "dt", "om", "ik", "tm", "sg", "tymm", "kd"];
+const TOKYU_REST = "https://api.railway.dp.tokyu.co.jp/v2.1";
+const TOKYU_UA = "TokyuLine/4.30.0 (jp.co.tokyu.tokyulinesapplication; build:201; Android SDK 36) ";
+const TOKYU_TRACK_CACHE_MS = 10 * 1000;
+const TOKYU_KINDS = ["LOCAL", "LOCAL_OIMACHI_GREEN", "EXPRESS", "SEMI_EXPRESS",
+  "LIMITED_EXPRESS", "COMMUTERS_LIMITED_EXPRESS", "F_LINER", "S_TRAIN",
+  "UNDER_ARC", "OTHERS", "UNKNOWN"];
+const tokyuTrackCache = new Map(); // lineId -> {at, body}
+const tokyuRestCache = new Map(); // key -> {at, body, status, cacheMs}
+let tokyuAuth = null; // {idToken, refreshToken, expiresAt}
+let tokyuAuthPromise = null;
+
+async function tokyuGetToken(env, force) {
+  if (!force && tokyuAuth && Date.now() < tokyuAuth.expiresAt - 5 * 60 * 1000) {
+    return tokyuAuth.idToken;
+  }
+  if (tokyuAuthPromise) return tokyuAuthPromise;
+  const apiKey = env && env.TOKYU_FIREBASE_API_KEY;
+  if (!apiKey) throw new Error("tokyu auth not configured");
+  tokyuAuthPromise = (async () => {
+    // まずリフレッシュ、失敗したら匿名サインアップし直す
+    if (!force && tokyuAuth && tokyuAuth.refreshToken) {
+      try {
+        const r = await fetch(
+          "https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(apiKey),
+          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: "grant_type=refresh_token&refresh_token=" +
+              encodeURIComponent(tokyuAuth.refreshToken) });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.id_token) {
+            tokyuAuth = { idToken: d.id_token,
+              refreshToken: d.refresh_token || tokyuAuth.refreshToken,
+              expiresAt: Date.now() + (+d.expires_in || 3600) * 1000 };
+            return tokyuAuth.idToken;
+          }
+        }
+      } catch (e) { /* サインアップへフォールバック */ }
+    }
+    const r = await fetch(
+      "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=" +
+        encodeURIComponent(apiKey),
+      { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ returnSecureToken: true }) });
+    if (!r.ok) throw new Error("tokyu auth failed: " + r.status);
+    const d = await r.json();
+    if (!d.idToken) throw new Error("tokyu auth: no token");
+    tokyuAuth = { idToken: d.idToken, refreshToken: d.refreshToken || "",
+      expiresAt: Date.now() + (+d.expiresIn || 3600) * 1000 };
+    return tokyuAuth.idToken;
+  })();
+  try {
+    return await tokyuAuthPromise;
+  } finally {
+    tokyuAuthPromise = null;
+  }
+}
+
+// Firestore REST の型付き値をプレーンJSONへ変換する
+function fsValue(v) {
+  if (!v || typeof v !== "object") return null;
+  if ("stringValue" in v) return v.stringValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return v.doubleValue;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("nullValue" in v) return null;
+  if ("arrayValue" in v) return (v.arrayValue.values || []).map(fsValue);
+  if ("mapValue" in v) {
+    const out = {};
+    for (const [k, x] of Object.entries(v.mapValue.fields || {})) out[k] = fsValue(x);
+    return out;
+  }
+  return null;
+}
+
+function tokyuSlimSlot(f) {
+  const slot = {
+    index: f.index, type: f.type, position_id: f.position_id,
+    trains: Array.isArray(f.trains) ? f.trains : [],
+  };
+  if (f.station) {
+    slot.station = { id: f.station.id, name: f.station.name,
+      line_id: f.station.line_id, icon: f.station.icon,
+      stoppable_kinds: f.station.stoppable_kinds || [] };
+    if (f.station.through_service_line) {
+      slot.station.through_service_line = f.station.through_service_line;
+    }
+    if (f.station.joint_leave) slot.station.joint_leave = f.station.joint_leave;
+  }
+  if (f.section) {
+    slot.section = { id: f.section.id, name: f.section.name,
+      line_id: f.section.line_id, joint: f.section.joint || [] };
+  }
+  if (Array.isArray(f.convergences) && f.convergences.length) {
+    slot.convergences = f.convergences.map((c) => ({
+      line_id: c.line_id, line_name: c.line_name || "",
+      position_id: c.position_id, trains: c.trains || [],
+    }));
+  }
+  return slot;
+}
+
+async function tokyuFetchTrackings(env, lineId) {
+  const url = "https://firestore.googleapis.com/v1/projects/rabbit-uh-prod/" +
+    "databases/(default)/documents/running/versions/v2.1/" + lineId +
+    "/trackings?pageSize=300";
+  let token = await tokyuGetToken(env, false);
+  let r = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
+  if (r.status === 401 || r.status === 403) {
+    // トークン失効の可能性: 強制再認証して1回だけリトライ
+    token = await tokyuGetToken(env, true);
+    r = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
+  }
+  if (!r.ok) throw new Error("tokyu trackings failed: " + r.status);
+  const d = await r.json();
+  const slots = (d.documents || []).map((doc) => {
+    const f = {};
+    for (const [k, v] of Object.entries(doc.fields || {})) f[k] = fsValue(v);
+    return tokyuSlimSlot(f);
+  }).sort((a, b) => a.index - b.index);
+  return { lineId, fetchedAt: new Date().toISOString(), slots };
+}
+
+async function tokyuRest(request, cacheKey, path, cacheMs) {
+  const cached = tokyuRestCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const upstream = await fetch(TOKYU_REST + path, {
+    headers: { "Accept": "application/json", "User-Agent": TOKYU_UA },
+  });
+  const body = await upstream.text();
+  if (upstream.ok) {
+    tokyuRestCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  }
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+
+async function handleTokyu(request, env, url) {
+  if (url.pathname === "/tokyu/health") {
+    return jsonResponse(request, {
+      ok: true,
+      hasKey: !!(env && env.TOKYU_FIREBASE_API_KEY),
+      hasToken: !!tokyuAuth,
+      tokenExpiresAt: tokyuAuth ? new Date(tokyuAuth.expiresAt).toISOString() : null,
+    });
+  }
+  if (url.pathname === "/tokyu/lines") {
+    if ([...url.searchParams.keys()].length) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return tokyuRest(request, "tokyu:lines", "/lines", 60 * 1000);
+  }
+  let m = url.pathname.match(/^\/tokyu\/trackings\/([a-z]+)$/);
+  if (m) {
+    if (!TOKYU_LINE_IDS.includes(m[1]) || [...url.searchParams.keys()].length) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const cached = tokyuTrackCache.get(m[1]);
+    if (cached && Date.now() - cached.at < TOKYU_TRACK_CACHE_MS) {
+      return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=10" });
+    }
+    const body = JSON.stringify(await tokyuFetchTrackings(env, m[1]));
+    tokyuTrackCache.set(m[1], { at: Date.now(), body });
+    return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=10" });
+  }
+  m = url.pathname.match(/^\/tokyu\/stop_stations\/([a-z]+)$/);
+  if (m) {
+    if (!TOKYU_LINE_IDS.includes(m[1]) || [...url.searchParams.keys()].length) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return tokyuRest(request, "tokyu:stop:" + m[1],
+      "/lines/" + m[1] + "/stop_stations", 3600 * 1000);
+  }
+  m = url.pathname.match(/^\/tokyu\/station_timetable\/([a-z]{2,4}-[a-z0-9_]{1,40})$/);
+  if (m) {
+    const direction = url.searchParams.get("direction") || "";
+    if (!["UP", "DOWN"].includes(direction) ||
+        [...url.searchParams.keys()].some((k) => k !== "direction")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return tokyuRest(request, "tokyu:station-tt:" + m[1] + ":" + direction,
+      "/stations/" + m[1] + "/timetable?direction=" + direction, 3600 * 1000);
+  }
+  if (url.pathname === "/tokyu/tracking_detail") {
+    // trains[] の値をそのまま渡す設計。許可キー以外・重複・形式不正は400。
+    const spec = {
+      line_id: (v) => TOKYU_LINE_IDS.includes(v) || v === "sosh",
+      tid_operation_number: (v) => /^[0-9]{1,4}$/.test(v),
+      tid_train_number: (v) => /^[0-9]{0,8}$/.test(v),
+      train_kind: (v) => TOKYU_KINDS.includes(v),
+      delay_time: (v) => /^[0-9]{1,3}$/.test(v),
+      direction: (v) => v === "UP" || v === "DOWN",
+      // 駅間は "ty-myorenji_ty-hakuraku" のように駅IDを "_" で繋いだ形式。
+      // 旧正規表現は2つ目のハイフンを弾き、駅間走行中の列車詳細が全て400だった。
+      position_id: (v) => /^[a-z]{2,4}-[a-z0-9_]{1,40}(_[a-z]{2,4}-[a-z0-9_]{1,40})?$/.test(v),
+      position_type: (v) => v === "STATION" || v === "SECTION",
+      tid_orchestration_number: (v) => /^[0-9A-Za-z]{0,4}$/.test(v),
+      tid_affiliation: (v) => v.length <= 2,
+      number_of_cars: (v) => /^[0-9]{0,2}$/.test(v),
+    };
+    const q = new URLSearchParams();
+    for (const key of url.searchParams.keys()) {
+      if (!(key in spec)) return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    for (const [key, check] of Object.entries(spec)) {
+      const all = url.searchParams.getAll(key);
+      if (all.length !== 1 || !check(all[0])) {
+        return jsonResponse(request, { error: "bad request" }, 400);
+      }
+      q.set(key, all[0]);
+    }
+    return tokyuRest(request, "tokyu:detail:" + q.toString(),
+      "/tracking_detail?" + q.toString(), 30 * 1000);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+
+/* ===== 時刻表補完（始発・未出発列車） =====
+   厳格なパス・クエリ検証と短期キャッシュで上流負荷を抑える。
+   秘密値は扱わない（東急RESTは公開エンドポイント、JR経路検索はアプリ識別ヘッダのみ）。 */
+const timetableCache = new Map();
+async function cachedUpstream(request, cacheKey, url, cacheMs, opts = {}) {
+  const cached = timetableCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const upstream = await fetch(url, { headers: opts.headers || { "User-Agent": "Mozilla/5.0" } });
+  let body;
+  if (opts.encoding) {
+    const buf = await upstream.arrayBuffer();
+    body = new TextDecoder(opts.encoding).decode(buf);
+  } else {
+    body = await upstream.text();
+  }
+  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body));
+  if (upstream.ok) timetableCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+function htmlTimetableText(html) {
+  const text = String(html || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ").trim();
+  const entries = [];
+  const re = /(?:^|\s)([0-9]{1,2})\s*[:：]\s*([0-9]{2})(?=\s|$)/g;
+  let m;
+  while ((m = re.exec(text)) && entries.length < 800) {
+    entries.push({ time: m[1].padStart(2, "0") + ":" + m[2],
+      raw: text.slice(m.index, m.index + 80).trim() });
+  }
+  /* 駅探形式（時ブロック＋分列挙）にも対応する */
+  if (entries.length < 20) {
+    const hourRe = /(?:^|\s)([0-9]{1,2})\s+((?:\[[^\]]+\]\S*\s+|[0-9]{2}\s+){2,})/g;
+    while ((m = hourRe.exec(text)) && entries.length < 800) {
+      const hour = m[1].padStart(2, "0");
+      const mins = m[2].match(/\[[^\]]+\]\S*|[0-9]{2}/g) || [];
+      for (const token of mins) {
+        const mm = token.match(/([0-9]{2})$/);
+        if (mm) entries.push({ time: hour + ":" + mm[1], raw: token });
+      }
+    }
+  }
+  return { title: text.slice(0, 300), entries };
+}
+async function handleTimetable(request, url) {
+  const path = url.pathname;
+  let m;
+  if ((m = path.match(/^\/navitime\/timetable\/(keio|tx)\/([0-9]{1,6})\/([0-9]{1,2})\/([01])$/))) {
+    const target = url.searchParams.get("target") || "weekday";
+    if (!["weekday", "holiday"].includes(target) ||
+        [...url.searchParams.keys()].some((k) => k !== "target")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const upstream = "https://transfer-train.navitime.biz/api/" + m[1] +
+      "/timetable/" + m[2] + "/" + m[3] + "/" + m[4] + "?target=" + target + "&lang=ja";
+    return cachedUpstream(request, "navitime:" + path + ":" + target, upstream, 3600 * 1000);
+  }
+  if (path === "/metro/timetable") {
+    const numbering = url.searchParams.get("numbering") || "";
+    if (!/^[A-Za-z]{1,3}[0-9]{1,3}$/.test(numbering) ||
+        [...url.searchParams.keys()].some((k) => k !== "numbering")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return cachedUpstream(request, "metro-tt:" + numbering,
+      "https://tokyometroapp.cld.navitime.jp/api/timetable?numbering=" +
+      encodeURIComponent(numbering) + "&lang=ja", 3600 * 1000);
+  }
+  if ((m = path.match(/^\/keisei\/timetable\/([0-9]{3}-[0-9]{1,2})\/(d[12])$/))) {
+    const dw = url.searchParams.get("dw") || "0";
+    if (!["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => k !== "dw")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return cachedUpstream(request, "keisei-tt:" + path + ":" + dw,
+      "https://keisei.ekitan.com/search/timetable/station/" + m[1] + "/" + m[2] +
+      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+  }
+  if (path === "/keikyu/timetable") {
+    const slCode = url.searchParams.get("slCode") || "";
+    const d = url.searchParams.get("d") || "";
+    const dw = url.searchParams.get("dw") || "0";
+    if (!/^[0-9]{3}-[0-9]{1,2}$/.test(slCode) || !["1", "2"].includes(d) ||
+        !["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => !["slCode", "d", "dw"].includes(k))) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const upstream = "https://norikae.keikyu.co.jp/transit/norikae/T5?USR=PC&slCode=" +
+      encodeURIComponent(slCode) + "&rsf=&SJ=0&tFlg=0&dw=" + dw + "&d=" + d;
+    return cachedUpstream(request, "keikyu-tt:" + slCode + ":" + d + ":" + dw,
+      upstream, 3600 * 1000, { htmlText: true, encoding: "shift_jis" });
+  }
+  if ((m = path.match(/^\/srail\/timetable\/(289-[1-7])\/(d[12])$/))) {
+    const dw = url.searchParams.get("dw") || "0";
+    if (!["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => k !== "dw")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return cachedUpstream(request, "srail-tt:" + path + ":" + dw,
+      "https://s-rail.ekitan.com/norikae/timetable/station/" + m[1] + "/" + m[2] +
+      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+  }
+  if ((m = path.match(/^\/yokohama\/timetable\/([0-9]{3}-[0-9]{1,2})\/(d[12])$/))) {
+    const dw = url.searchParams.get("dw") || "0";
+    if (!["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => k !== "dw")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return cachedUpstream(request, "yokohama-tt:" + path + ":" + dw,
+      "https://ekitan.com/timetable/railway/line-station/" + m[1] + "/" + m[2] +
+      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+  }
+  if (path === "/tobu/timetable") {
+    const linkId = url.searchParams.get("linkId") || "";
+    const nodeId = url.searchParams.get("nodeId") || "";
+    const updown = url.searchParams.get("updown") || "";
+    if (!/^[0-9]{8}$/.test(linkId) || !/^[0-9]{8}$/.test(nodeId) ||
+        !["0", "1"].includes(updown) ||
+        [...url.searchParams.keys()].some((k) => !["linkId", "nodeId", "updown"].includes(k))) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const upstream = "https://transfer-internal.navitime.biz/tobu/pc/diagram/BusDiagram?linkId=" +
+      linkId + "&nodeId=" + nodeId + "&updown=" + updown;
+    return cachedUpstream(request, "tobu-tt:" + linkId + ":" + nodeId + ":" + updown,
+      upstream, 3600 * 1000, { htmlText: true });
+  }
+  if (path === "/jr/routes") {
+    const fromName = url.searchParams.get("fromName") || "";
+    const toName = url.searchParams.get("toName") || "";
+    const validName = (v) => v.length >= 1 && v.length <= 20 && !/[\u0000-\u001f]/.test(v);
+    if (!validName(fromName) || !validName(toName) || fromName === toName ||
+        [...url.searchParams.keys()].some((k) => k !== "fromName" && k !== "toName")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const now = new Date(Date.now() + 9 * 3600 * 1000);
+    const date = now.toISOString().slice(0, 10).replace(/-/g, "");
+    const time = now.toISOString().slice(11, 16).replace(":", "");
+    const q = new URLSearchParams({
+      from: fromName, to: toName, fromName, toName,
+      fromType: "station", toType: "station", date, time,
+      departureOrArrival: "0", departureOrArrivalForPriority: "0",
+      hashedUserId: "", useValOpStatus: "true", useRealtime: "true",
+      shinkansen: "false", expressTrain: "true", normalbus: "false",
+      expressbus: "false", plane: "false", ship: "false", taxi: "false",
+      shareCycle: "false", fare: "0", transferTime: "0",
+    });
+    return cachedUpstream(request, "jr-routes:" + fromName + ">" + toName + ":" + date + time,
+      JR_COM + "/mix/routes/realtime?" + q.toString(), 60 * 1000,
+      { headers: JR_APP_HEADERS });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* ===== 他地域事業者（2026-12-21 公式Web経路を実測して追加） =====
+   JR西日本「どこトレ」/ JR北海道 / 京阪: 公式JSON（認証不要・CORSなし）を中継。
+   名鉄 / 近鉄: 公式走行位置ページのサーバーレンダリングHTMLを解析してJSON化
+   （東武方式）。ページが大きいため短キャッシュで上流負荷を抑える。
+   /probe/* は403組（JR東海・JR九州・Osaka Metro）とJR四国の
+   Worker egress からの疎通確認用。ステータスと先頭断片だけを返し、
+   本体は中継しない。疎通が確認できたら正式ルートに置き換える。 */
+const JRWEST_LINES = ["ako","bantan","fukuchiyama","gakkentoshi","hanwahagoromo",
+  "hokurikubiwako","kansai","kansaiairport","kinokuni","kobesanyo","kosei","kusatsu",
+  "kyoto","maizuru","manyomahoroba","nara","osakahigashi","osakaloop","sagano",
+  "sanin1","sanin2","takarazuka","tozai","wakayama1","wakayama2","yamatoji","yumesaki",
+  "hokuriku","ako2","fukuen1","hakubi1","sanyo1","setoohashi","tsuyama","unominato",
+  "geibi1","kabe","kure","sanyo2","sanyo3","yamaguchi","hakubi2","imbi1","sanin3","sanin4"];
+const JRWEST_AREAS = ["kinki","hokuriku","okayama","hiroshima","sanin"];
+async function handleJrWest(request, url) {
+  let m = url.pathname.match(/^\/jrwest\/line\/([a-z0-9]+)$/);
+  if (m && JRWEST_LINES.includes(m[1])) {
+    return relayJson(request, "jrwest:line:" + m[1],
+      "https://www.train-guide.westjr.co.jp/api/v3/" + m[1] + ".json", 15 * 1000);
+  }
+  m = url.pathname.match(/^\/jrwest\/traffic\/([a-z]+)$/);
+  if (m && JRWEST_AREAS.includes(m[1])) {
+    return relayJson(request, "jrwest:traffic:" + m[1],
+      "https://www.train-guide.westjr.co.jp/api/v3/area_" + m[1] + "_trafficinfo.json",
+      60 * 1000);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+const JRH_ROSEN = ["01","02","03","04","05","06","07","08","09","10","11","12","13","14","15"];
+/* daiya がJSONを返す線区コードのみ許可（他はHTMLエラーが返る。2026-12-21実測） */
+const JRH_SENKU = ["00","02","05","06","07","09","10","11","12","13","14","15","17","19"];
+const jrhDaiyaCache = new Map(); // senku -> {at, trains}
+async function handleJrHokkaido(request, url) {
+  let m = url.pathname.match(/^\/jrhokkaido\/line\/(\d{2})$/);
+  if (m && JRH_ROSEN.includes(m[1])) {
+    return relayJson(request, "jrh:line:" + m[1],
+      "https://www3.jrhokkaido.co.jp/trainlocation/json/location/now/location_" + m[1] + "_now.json",
+      15 * 1000);
+  }
+  m = url.pathname.match(/^\/jrhokkaido\/daiya\/(\d{2})$/);
+  if (m && JRH_SENKU.includes(m[1])) {
+    return relayJson(request, "jrh:daiya:" + m[1],
+      "https://www3.jrhokkaido.co.jp/webunkou/json/daiya/daiya_" + m[1] + ".json",
+      3600 * 1000);
+  }
+  if (url.pathname === "/jrhokkaido/departures") {
+    /* 発車案内補完: 全線区ダイヤ（14本）をWorker側で並行取得・1時間キャッシュし、
+       対象駅停車分だけ返す（ブラウザから14本引くと接続数制限で初回描画が遅れるため） */
+    const station = url.searchParams.get("station") || "";
+    if (!/^[0-9A-Za-z]{1,8}$/.test(station)) {
+      return jsonResponse(request, { error: "bad station" }, 400);
+    }
+    const all = await Promise.all(JRH_SENKU.map(async (senku) => {
+      const hit = jrhDaiyaCache.get(senku);
+      if (hit && Date.now() - hit.at < 3600 * 1000) return hit.trains;
+      try {
+        const up = await fetch("https://www3.jrhokkaido.co.jp/webunkou/json/daiya/daiya_" + senku + ".json",
+          { headers: { "User-Agent": "Mozilla/5.0" } });
+        const data = await up.json();
+        const trains = data.today || [];
+        jrhDaiyaCache.set(senku, { at: Date.now(), trains });
+        return trains;
+      } catch (e) { return []; }
+    }));
+    const departures = [];
+    for (const daiya of all) for (const tr of daiya) {
+      const stops = tr.stations || [];
+      const i = stops.findIndex((x) => String(x.key) === station);
+      if (i < 0 || i === stops.length - 1) continue;
+      departures.push({ time: String(stops[i].time || "").slice(0, 5),
+        destKey: tr.shuEkiKey || "", no: String(tr.cbango || ""), start: i === 0 });
+    }
+    departures.sort((a, b) => a.time.localeCompare(b.time));
+    return jsonResponse(request, { departures });
+  }
+  if (url.pathname === "/jrhokkaido/rosen") {
+    return relayJson(request, "jrh:rosen",
+      "https://www3.jrhokkaido.co.jp/trainlocation/json/rosen/now/rosen_now.json", 60 * 1000);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* 京阪: 在線は trainPositionList.json、停車駅時刻は startTimeList.json（約3.9MB）。
+   ダイヤはWorkerで1時間キャッシュし、列車単位・駅単位に切り出して返す
+   （フロントへ3.9MBを流さない）。 */
+let keihanStartCache = null; // {at, byWdf: Map, trains: []}
+async function keihanStartList() {
+  if (keihanStartCache && Date.now() - keihanStartCache.at < 3600 * 1000) {
+    return keihanStartCache;
+  }
+  const upstream = await fetch("https://www.keihan.co.jp/zaisen-up/startTimeList.json",
+    { headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) throw new Error("keihan startTimeList " + upstream.status);
+  const data = await upstream.json();
+  const byWdf = new Map();
+  const trains = [];
+  for (const t of data.TrainInfo || []) {
+    const stops = (t.diaStationInfoObjects || []).map((s) => ({
+      num: "KH" + String(s.stationNumber).slice(0, 2),
+      name: s.stationNameJp, time: s.stationDepTime,
+    }));
+    const rec = { wdf: String(t.wdfBlockNo), stops };
+    byWdf.set(rec.wdf, rec);
+    trains.push(rec);
+  }
+  keihanStartCache = { at: Date.now(), byWdf, trains };
+  return keihanStartCache;
+}
+async function handleKeihan(request, url) {
+  if (url.pathname === "/keihan/position") {
+    return relayJson(request, "keihan:position",
+      "https://www.keihan.co.jp/zaisen-up/trainPositionList.json", 15 * 1000);
+  }
+  if (url.pathname === "/keihan/stops") {
+    const wdf = url.searchParams.get("wdf") || "";
+    if (!/^[0-9]{1,12}$/.test(wdf)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { byWdf } = await keihanStartList();
+    const rec = byWdf.get(wdf);
+    return jsonResponse(request, rec ? { stops: rec.stops } : { stops: [] }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  if (url.pathname === "/keihan/departures") {
+    const station = url.searchParams.get("station") || "";
+    if (!/^KH\d{2}$/.test(station)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { trains } = await keihanStartList();
+    const out = [];
+    for (const t of trains) {
+      const i = t.stops.findIndex((s) => s.num === station && /^\d{2}:\d{2}$/.test(s.time));
+      if (i < 0 || i === t.stops.length - 1) continue;
+      const dest = t.stops[t.stops.length - 1];
+      const destNo = +dest.num.slice(2);
+      /* 方向: 中之島・交野・宇治方面は下り、本線は番号が増える向きが出町柳方面（上り） */
+      const up = destNo >= 51 ? false : destNo > +station.slice(2);
+      out.push({ time: t.stops[i].time, dest: dest.name, destNum: dest.num, up });
+    }
+    out.sort((a, b) => a.time.localeCompare(b.time));
+    return jsonResponse(request, { departures: out }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* 名鉄: 公式走行位置ページHTML。列車ポップアップ（日本語版）から
+   種別・行先・残り停車駅時刻を、列車アイコンから遅延（+N分）を取る。
+   ポップアップid: tm{dir}{駅コード4桁}{sub}=駅停車 /
+   tm{dir}{駅コード4桁}{駅コード4桁}{sub}=駅間。dir2=ページ先頭駅方面。
+   列番・両数はページに無い。 */
+const MEITETSU_CODES = ["NH","TK","GN1","GN2","MU","MY","TT","TA","CH","KC1","KC2",
+  "TB","BS1","BS2","TH","IY","HM","KM","KG","ST"];
+const meitetsuCache = new Map(); // code -> {at, body}
+function parseMeitetsu(html) {
+  const timeM = html.match(/(\d{2}):(\d{2})\s*現在/);
+  const delays = {};
+  const slotRe = /id="ContentPlaceHolder1_(tm\d+)"/g;
+  let sm;
+  while ((sm = slotRe.exec(html))) {
+    const seg = html.slice(sm.index, sm.index + 800);
+    const dm = seg.match(/chienTime(?:Up|Down)Number">\+(\d+)</);
+    if (dm) delays[sm[1]] = +dm[1];
+  }
+  const trains = [];
+  const popRe = /<span id="(tm([12])(\d+))" class="PopupDiv PopupTrainInformation">/g;
+  const pops = [];
+  let pm;
+  while ((pm = popRe.exec(html))) pops.push({ id: pm[1], dir: pm[2], rest: pm[3], at: pm.index });
+  for (let i = 0; i < pops.length; i++) {
+    let seg = html.slice(pops[i].at, i + 1 < pops.length ? pops[i + 1].at : html.length);
+    if (!seg.includes("列車情報")) continue; // 英語版ポップアップを除外
+    /* 日本語ポップアップの後に英語版ポップアップが続くページでは、
+       次の日本語ポップアップまでの区間に英語版の停車駅表も入る。
+       英語版の開始位置で切り捨てないと停車駅が日英重複する。 */
+    const enAt = seg.search(/Train Information|PopupTrainInformationEn|PopupDiv[^"]*_en|id="tm\d+_en"/);
+    if (enAt > 0) seg = seg.slice(0, enAt);
+    const typeM = seg.match(/TypeCellDiv ([A-Za-z]+)"><span>([^<]+)<\/span>/);
+    const destM = seg.match(/DestinationCell[\s\S]*?ico_station_([a-z]{2})(\d{2})\.svg[^>]*><span>([^<]+?)\s*行<\/span>/);
+    if (!typeM || !destM) continue;
+    const stops = [];
+    const stopRe = /StopStNumCell"><img src="[^"]*ico_station_([a-z]{2})(\d{2})\.svg"[^>]*><\/td>\s*<td class="StopStCell"><span>([^<]+)<\/span><\/td>\s*<td class="ArrTimeCell">(?:<span>([^<]*)<\/span>)?<\/td>\s*<td class="DepTimeCell">(?:<span>([^<]*)<\/span>)?<\/td>/g;
+    let stm;
+    const seenStop = new Set();
+    while ((stm = stopRe.exec(seg))) {
+      const stop = { num: stm[1].toUpperCase() + stm[2], name: stm[3].trim(),
+        arr: (stm[4] || "").trim(), dep: (stm[5] || "").trim() };
+      /* 英語版の行（ASCIIのみの駅名）と同一記号・時刻の重複を除く */
+      if (/[A-Za-z]/.test(stop.name) && !/[\u3040-\u30ff\u4e00-\u9fff]/.test(stop.name)) continue;
+      const k = stop.num + "|" + stop.arr + "|" + stop.dep;
+      if (seenStop.has(k)) continue;
+      seenStop.add(k);
+      stops.push(stop);
+    }
+    const rest = pops[i].rest;
+    let from = "", to = "";
+    if (rest.length === 9) { from = rest.slice(0, 4); to = rest.slice(4, 8); }
+    else if (rest.length === 5) { from = rest.slice(0, 4); }
+    else continue;
+    const routeM = seg.match(/class="Route">[\s\S]*?<span>([^<]+)<\/span>/);
+    trains.push({ dir: +pops[i].dir, from, to, type: typeM[2].trim(),
+      typeClass: typeM[1], dest: destM[3].trim(),
+      destNum: destM[1].toUpperCase() + destM[2],
+      delay: delays[pops[i].id] || 0, route: routeM ? routeM[1].trim() : "", stops });
+  }
+  return { time: timeM ? timeM[1] + ":" + timeM[2] : "", trains };
+}
+async function handleMeitetsu(request, url) {
+  const m = url.pathname.match(/^\/meitetsu\/line\/([A-Z0-9]+)$/);
+  if (!m || !MEITETSU_CODES.includes(m[1])) {
+    return jsonResponse(request, { error: "not allowed" }, 404);
+  }
+  const code = m[1];
+  const cached = meitetsuCache.get(code);
+  if (cached && Date.now() - cached.at < 20 * 1000) {
+    return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=20" });
+  }
+  const upstream = await fetch(
+    "https://top.meitetsu.co.jp/trainlocation/TrainRunningPosition" + code + ".aspx",
+    { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+  const body = JSON.stringify(parseMeitetsu(await upstream.text()));
+  meitetsuCache.set(code, { at: Date.now(), body });
+  return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=20" });
+}
+
+/* 近鉄: 公式アプリ版走行位置ページHTML（LocationHtml）。
+   trainparts の data-y が行（駅=偶数行、駅間=奇数行。Web版 cell=y-1）、
+   列車詳細モーダルに種別・行先【ナンバリング】・列車番号・両数・遅延、
+   停車駅ご案内 iframe の data-src に停車駅APIのパラメータが入る。
+   2026-12-21 実取得で確認。アプリ版が取れない場合はWeb版へフォールバック。 */
+const kintetsuCache = new Map(); // code -> {at, body}
+function parseKintetsu(html) {
+  const timeM = html.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2})/);
+  const trains = [];
+  const cellRe = /<div class="cell-(\d+) [^"]*"(?: data-stationcode="\d+")?>/g;
+  const cells = [];
+  let cm;
+  while ((cm = cellRe.exec(html))) cells.push({ n: +cm[1], at: cm.index });
+  for (let i = 0; i < cells.length; i++) {
+    const seg = html.slice(cells[i].at, i + 1 < cells.length ? cells[i + 1].at : html.length);
+    const infoRe = /train-info-(up|down)">([\s\S]*?)(?=train-info-(?:up|down)">|$)/g;
+    let im;
+    while ((im = infoRe.exec(seg))) {
+      const body = im[2];
+      const destM = body.match(/train-destination-text[^>]*>([^<]+)</);
+      const delayM = body.match(/delay-time">(\d+)</);
+      const imgM = body.match(/src="img\/((?:tr|ex)_[rl]_[A-Za-z0-9]+)\.png"/);
+      if (!destM || !imgM) continue;
+      trains.push({ cell: cells[i].n, up: im[1] === "up", dest: destM[1].trim(),
+        delaySec: delayM ? +delayM[1] : 0, typeImg: imgM[1] });
+    }
+  }
+  return { time: timeM ? timeM[1] : "", trains };
+}
+function parseKintetsuApp(html) {
+  const timeM = html.match(/(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2})/);
+  const trains = [];
+  const partRe = /<span class="trainparts" data-x="(\d+)" data-y="(\d+)">([\s\S]*?)<div class="modal-content"/g;
+  let pm;
+  while ((pm = partRe.exec(html))) {
+    const y = +pm[2];
+    const rest = html.slice(pm.index, pm.index + 6000);
+    const typeM = rest.match(/class="traintype[^"]*">([^<]+)<\/span>\s*<span class="station">\s*([^<]+?)\s*<\/span>([\s\S]*?)<\/p>/);
+    if (!typeM) continue;
+    const destRaw = typeM[2].trim();
+    const destM = destRaw.match(/^(.+?)【([A-Za-z0-9]+)】$/);
+    const tail = typeM[3] || "";
+    const noM = tail.match(/class="rightbox trainno">([^<]+)</);
+    const carsM = tail.match(/(\d+)両編成/);
+    const delayM = rest.match(/遅れ：(\d+)分/);
+    const stopM = rest.match(/data-src="\.\/stopinfo\/stopinfo\.html\?([^"]+)"/);
+    let stopParams = null, nickname = "";
+    if (stopM) {
+      const q = new URLSearchParams(stopM[1].replace(/&amp;/g, "&"));
+      stopParams = {};
+      for (const k of ["region","kind","direction","line","position","dest","trainNo","delay","createdTime","type"])
+        stopParams[k] = q.get(k) || "";
+      nickname = stopParams.type || "";
+    }
+    trains.push({
+      cell: y - 1,
+      up: stopParams ? stopParams.direction === "1" : +pm[1] >= 4,
+      dest: destM ? destM[1] : destRaw,
+      destNum: destM ? destM[2] : "",
+      type: typeM[1].trim(),
+      no: noM ? noM[1].trim() : "",
+      cars: carsM ? +carsM[1] : null,
+      nickname,
+      delaySec: delayM ? +delayM[1] * 60 : 0,
+      typeImg: "",
+      stopParams,
+    });
+  }
+  /* 併結列車は同一セルに複数モーダルが出るため列番+セル+行先で一本化
+     （愛称付きを優先） */
+  const byKey = new Map();
+  for (const t of trains) {
+    const k = t.no + "|" + t.cell + "|" + t.dest;
+    const prev = byKey.get(k);
+    if (!prev || (!prev.nickname && t.nickname)) byKey.set(k, t);
+  }
+  return { time: timeM ? timeM[1] : "", trains: [...byKey.values()] };
+}
+async function handleKintetsu(request, url) {
+  if (url.pathname === "/kintetsu/stops") {
+    /* 停車駅ご案内API中継。パラメータは公式ページ生成値をそのまま渡す。
+       2026-12-21 時点で検証環境からは上流403のため、実応答は未確認。
+       失敗時はフロントが停車駅なし表示へ落とす。 */
+    const q = new URLSearchParams();
+    for (const k of ["region","kind","direction","line","position","dest","trainNo","delay","createdTime","type"]) {
+      const v = url.searchParams.get(k) || "";
+      if (!/^[0-9A-Za-z\u3040-\u30ff\u3400-\u9fffー・]{0,40}$/.test(v))
+        return jsonResponse(request, { error: "bad request" }, 400);
+      q.set(k, v);
+    }
+    q.set("innerLink", "true");
+    const upstream = await fetch(
+      "https://wdoghdpymc.execute-api.ap-northeast-3.amazonaws.com/prod/is-stopinfo/app/stop-stations-1?" + q,
+      { headers: { "User-Agent": "Mozilla/5.0",
+        "Referer": "https://tid.kintetsu.co.jp/LocationHtml/stopinfo/stopinfo.html",
+        "Origin": "https://tid.kintetsu.co.jp",
+        "Content-Type": "application/json" } });
+    const body = await upstream.text();
+    return jsonResponse(request, body, upstream.status,
+      { "Cache-Control": "public, max-age=20" });
+  }
+  const m = url.pathname.match(/^\/kintetsu\/line\/(\d{2})$/);
+  if (!m || +m[1] < 1 || +m[1] > 20) {
+    return jsonResponse(request, { error: "not allowed" }, 404);
+  }
+  const code = m[1];
+  const cached = kintetsuCache.get(code);
+  if (cached && Date.now() - cached.at < 20 * 1000) {
+    return jsonResponse(request, cached.body, 200, { "Cache-Control": "public, max-age=20" });
+  }
+  let parsed = null;
+  try {
+    const app = await fetch(
+      "https://tid.kintetsu.co.jp/LocationHtml/trainlocationinfo" + code + ".html?innerLink=true",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (app.ok) {
+      const p = parseKintetsuApp(await app.text());
+      if (p.trains.length) parsed = p;
+    }
+  } catch (e) { /* Web版へフォールバック */ }
+  if (!parsed) {
+    const upstream = await fetch(
+      "https://tid.kintetsu.co.jp/LocationWeb/trainlocationinfoweb" + code + ".html",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok) return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    parsed = parseKintetsu(await upstream.text());
+  }
+  const body = JSON.stringify(parsed);
+  kintetsuCache.set(code, { at: Date.now(), body });
+  return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=20" });
+}
+
+/* Osaka Metro（e METRO）: 列車走行位置・運行情報。
+   上流は X-Api-Key 必須（公式Webバンドル同梱の公開クライアントキー）。
+   キー実値はコードに書かず env.OSAKAMETRO_API_KEY（Workerシークレット）
+   からのみ読む。未設定時は 503 を返し、フロントは公式リンク付き
+   エラー表示になる（2026-12-21 全9路線 route_code=1..9 で200実測）。 */
+async function handleOsakaMetro(request, env, url) {
+  const m = url.pathname.match(/^\/osakametro\/(line|operation)\/([1-9])$/);
+  if (!m) return jsonResponse(request, { error: "not allowed" }, 404);
+  const apiKey = env && env.OSAKAMETRO_API_KEY;
+  if (!apiKey) {
+    return jsonResponse(request,
+      { error: "osakametro not configured" }, 503,
+      { "Cache-Control": "no-store" });
+  }
+  const kind = m[1] === "line" ? "trainlocation" : "operationinfo";
+  const cacheMs = m[1] === "line" ? 15 * 1000 : 60 * 1000;
+  const cacheKey = "osakametro:" + kind + ":" + m[2];
+  const cached = relayCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const upstream = await fetch(
+    "https://api.mobility-operation-info.emetro-app.osakametro.co.jp" +
+    "/app/api/v1/" + kind + "?route_code=" + m[2],
+    { headers: { "Accept": "application/json", "Accept-Language": "ja",
+        "User-Agent": "Mozilla/5.0", "X-Api-Key": apiKey } });
+  const body = await upstream.text();
+  if (upstream.ok) {
+    relayCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  }
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+
+/* ===== 西鉄・JR東海・JR四国（2026-12-21 実測） =====
+   西鉄: busnavi-railway.nnr.co.jp/tenjin_omuta/tenjin-omuta.json（在線）と
+     stopStation.json（停車駅パターン）。認証不要。貝塚線は対象外。
+   JR東海: traininfo.jr-central.co.jp/zairaisen/data/zaisenichi.json（在線）と
+     kobetsujikoku.json（個別列車時刻表・約23MB、Workerで1時間キャッシュして
+     列車キー/駅単位に切り出す）。認証不要。Akamaiが断続的に403を返すため
+     ブラウザ相当ヘッダ＋最大3回リトライ。
+   JR四国: train.jr-shikoku.co.jp/g?arg1=train&arg2=train（在線、Referer必須）と
+     g?arg1=station&arg2=traintimeinfo&arg3=dia（全列車時刻表、1時間キャッシュ）。
+     認証不要。行先は時刻表の終着駅で補完する。 */
+const WEST_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+async function westFetchJson(url, headers, retries = 1) {
+  let lastErr = null;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(url, { headers });
+      const text = await res.text();
+      if (!res.ok) throw new Error("upstream " + res.status);
+      return JSON.parse(text.replace(/^\uFEFF/, ""));
+    } catch (e) {
+      lastErr = e;
+      if (i + 1 < retries) await new Promise((r) => setTimeout(r, 600));
+    }
+  }
+  throw lastErr || new Error("upstream error");
+}
+
+/* --- 西鉄 --- */
+let nishitetsuCache = { at: 0, body: null };
+async function handleNishitetsu(request, url) {
+  if (url.pathname === "/nishitetsu/position") {
+    if (nishitetsuCache.body && Date.now() - nishitetsuCache.at < 15 * 1000) {
+      return jsonResponse(request, nishitetsuCache.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    }
+    const bust = Date.now();
+    const [pos, stops] = await Promise.all([
+      westFetchJson("https://busnavi-railway.nnr.co.jp/tenjin_omuta/tenjin-omuta.json?" + bust,
+        { "User-Agent": WEST_UA, "Referer": "https://busnavi-railway.nnr.co.jp/tenjin_omuta/" }),
+      westFetchJson("https://busnavi-railway.nnr.co.jp/tenjin_omuta/stopStation.json?" + bust,
+        { "User-Agent": WEST_UA, "Referer": "https://busnavi-railway.nnr.co.jp/tenjin_omuta/" }),
+    ]);
+    const patterns = {};
+    for (const p of stops.stopStationInfo || []) {
+      patterns[p.infoType] = (p.stopStationInfoObjects || []).map((s) => ({
+        stationName: s.stationName, stationNumber: s.stationNumber,
+      }));
+    }
+    const body = JSON.stringify({
+      time: pos.fileCreatedTime || "",
+      locationObjects: pos.locationObjects || [],
+      stopPatterns: patterns,
+    });
+    nishitetsuCache = { at: Date.now(), body };
+    return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=15" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* --- JR東海 --- */
+const JRC_BASE = "https://traininfo.jr-central.co.jp/zairaisen/";
+const JRC_HEADERS = {
+  "User-Agent": WEST_UA, "Accept": "application/json",
+  "Referer": JRC_BASE, "Accept-Language": "ja,en;q=0.8",
+};
+/* 在線の linename（日本語）→ 線区コード。特急愛称画面・新幹線は除外 */
+const JRC_LINE_BY_NAME = {
+  "東海道線(熱海～豊橋)": "050010", "東海道線(豊橋～米原)": "050020",
+  "中央線": "050030", "関西線": "050040", "紀勢線": "050050",
+  "高山線": "050060", "武豊線": "050070", "飯田線": "050080",
+  "太多線": "050090", "御殿場線": "050100", "身延線": "050110",
+  "参宮線": "050120", "名松線": "050130", "美濃赤坂線": "050240",
+  "伊勢鉄道": "350010",
+};
+function jrcJa(arr) {
+  if (!Array.isArray(arr)) return "";
+  const ja = arr.find((x) => x && x.lang === "ja");
+  return ja ? ja.name || "" : (arr[0] && arr[0].name) || "";
+}
+let jrCentralPosCache = { at: 0, body: null };
+let jrCentralTtCache = { at: 0, byKey: null, trains: null };
+async function jrCentralTimetable() {
+  if (jrCentralTtCache.byKey && Date.now() - jrCentralTtCache.at < 3600 * 1000) {
+    return jrCentralTtCache;
+  }
+  const data = await westFetchJson(JRC_BASE + "data/kobetsujikoku.json", JRC_HEADERS, 3);
+  const byKey = new Map();
+  const trains = [];
+  for (const t of data.train_info || []) {
+    const stops = (t.timetable || []).map((s) => ({
+      name: jrcJa(s.station), line: s.run_line || "",
+      arr: s.arrivalTime1 || "", dep: s.departureTime1 || "",
+      passing: s.stopthroughkbn === "0",
+    })).filter((s) => s.name);
+    const rec = {
+      key: t.train_identification_key || "", no: t.trainnumber || "",
+      type: jrcJa(t.traintype), nickname: jrcJa(t.nickname),
+      dir: t.direction_kbn, dest: jrcJa(t.terminalStation),
+      dest2: jrcJa(t.terminalStation2), stops,
+    };
+    if (rec.key) byKey.set(rec.key, rec);
+    trains.push(rec);
+  }
+  jrCentralTtCache = { at: Date.now(), byKey, trains };
+  return jrCentralTtCache;
+}
+function jrcTime(hhmm) {
+  const s = String(hhmm || "");
+  return /^\d{3,4}$/.test(s) ? s.padStart(4, "0").slice(0, 2) + ":" + s.padStart(4, "0").slice(2) : "";
+}
+async function handleJrCentral(request, url) {
+  if (url.pathname === "/jrcentral/position") {
+    if (jrCentralPosCache.body && Date.now() - jrCentralPosCache.at < 15 * 1000) {
+      return jsonResponse(request, jrCentralPosCache.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    }
+    const data = await westFetchJson(JRC_BASE + "data/zaisenichi.json", JRC_HEADERS, 3);
+    const trains = [];
+    for (const t of data.train_info || []) {
+      const line = JRC_LINE_BY_NAME[jrcJa(t.linename)];
+      if (!line || !t.locationRow) continue;
+      trains.push({
+        line, key: t.train_identification_key || "", no: t.trainnumber || "",
+        type: jrcJa(t.traintype), nickname: jrcJa(t.nickname),
+        nicknameNo: t.nickname_no || "", dest: jrcJa(t.tostation),
+        dest2: jrcJa(t.tostation2), delay: t.delay_lin || "0",
+        row: t.locationRow, col: t.locationCol, pos: t.position,
+      });
+    }
+    const body = JSON.stringify({ time: data.create_time || "", trains });
+    jrCentralPosCache = { at: Date.now(), body };
+    return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=15" });
+  }
+  if (url.pathname === "/jrcentral/stops") {
+    const key = url.searchParams.get("key") || "";
+    if (!/^[0-9A-Za-z]{1,40}$/.test(key)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { byKey } = await jrCentralTimetable();
+    const rec = byKey.get(key);
+    const stops = rec ? rec.stops.map((s) => ({
+      name: s.name, line: s.line, passing: s.passing,
+      time: jrcTime(s.dep || s.arr), plan: jrcTime(s.dep || s.arr),
+    })) : [];
+    return jsonResponse(request, { stops }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  if (url.pathname === "/jrcentral/departures") {
+    const station = url.searchParams.get("station") || "";
+    const line = url.searchParams.get("line") || "";
+    const dir = url.searchParams.get("dir") || "";
+    if (!station || station.length > 30 || !/^\d{6}$/.test(line) ||
+        !["up", "down"].includes(dir)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { trains } = await jrCentralTimetable();
+    const out = [];
+    for (const t of trains) {
+      if ((t.dir === "0") !== (dir === "up")) continue;
+      const i = t.stops.findIndex((s) => s.name === station && s.line === line &&
+        !s.passing && s.dep);
+      if (i < 0 || i === t.stops.length - 1) continue;
+      out.push({
+        time: jrcTime(t.stops[i].dep), type: t.type || "普通",
+        nickname: t.nickname || "",
+        dest: (t.dest2 === "他" && String(t.nickname || "").includes("サンライズ")
+          && (t.dest === "高松" || t.dest === "琴平"))
+          ? t.dest + "・出雲市"
+          : (t.dest2 ? t.dest + "・" + t.dest2 : t.dest),
+        no: t.no, platform: "", fromName: i === 0 ? "__START__" : "",
+      });
+    }
+    out.sort((a, b) => a.time.localeCompare(b.time));
+    return jsonResponse(request, { departures: out }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+
+/* --- 東海道・山陽新幹線（JR東海公式JSON中継） ---
+   traininfo.jr-central.co.jp/shinkansen/var/train_info/*.json
+   東京〜博多の列車位置・発車順序・個別列車時刻・運休/運行情報。
+   CORSが無いため中継する。ファイル名は許可リスト形式のみ。 */
+const SHINKANSEN_BASE = "https://traininfo.jr-central.co.jp/shinkansen/var/train_info/";
+async function handleShinkansen(request, url) {
+  const file = url.searchParams.get("file") || "";
+  const ok = file === "train_location_info" || file === "service_status" ||
+    /^departure_info(_sot)?_\d{1,2}_[12]$/.test(file) ||
+    /^train_info_\d{1,3}_\d{1,4}$/.test(file);
+  if (url.pathname !== "/shinkansen/file" || !ok) {
+    return jsonResponse(request, { error: "not allowed" }, 404);
+  }
+  const data = await westFetchJson(SHINKANSEN_BASE + file + ".json",
+    { "User-Agent": WEST_UA, "Accept": "application/json",
+      "Referer": "https://traininfo.jr-central.co.jp/shinkansen/pc/ja/ti08.html" }, 2);
+  return jsonResponse(request, data, 200,
+    { "Cache-Control": "public, max-age=15" });
+}
+
+/* --- JR四国 --- */
+const JRS_BASE = "https://train.jr-shikoku.co.jp/";
+const JRS_HEADERS = {
+  "User-Agent": WEST_UA, "Accept": "application/json", "Referer": JRS_BASE,
+};
+let jrShikokuTtCache = { at: 0, byNo: null };
+async function jrShikokuTimetable() {
+  if (jrShikokuTtCache.byNo && Date.now() - jrShikokuTtCache.at < 3600 * 1000) {
+    return jrShikokuTtCache;
+  }
+  const data = await westFetchJson(
+    JRS_BASE + "g?arg1=station&arg2=traintimeinfo&arg3=dia", JRS_HEADERS, 2);
+  const byNo = new Map();
+  for (const obj of Array.isArray(data) ? data : []) {
+    for (const [no, v] of Object.entries(obj)) {
+      const stops = String(v).split("#").filter(Boolean).map((part) => {
+        const bits = part.split(",");
+        return { name: bits[0] || "", kind: bits[1] || "", time: bits[2] || "" };
+      }).filter((s) => s.name);
+      if (stops.length) byNo.set(no, stops);
+    }
+  }
+  jrShikokuTtCache = { at: Date.now(), byNo };
+  return jrShikokuTtCache;
+}
+let jrShikokuPosCache = { at: 0, body: null };
+/* --- JR東日本「どこトレ」地方線区（公式JSON中継、CORSなし） --- */
+const JRDOKO_LINES = ["158","1591","1592","1593","155","156","157","132","127",
+  "141","140","143","1422","2031","2032","106","905","133","108","117","900",
+  "125","118","112","110","119","121","111","120","123","124","122","113",
+  "114","116","115","804","136","134","3001","3002"];
+const jrDokoDiaCache = new Map();
+async function handleJrDoko(request, url) {
+  let m = url.pathname.match(/^\/jrdoko\/trainstatus\/([0-9A-Za-z]+)$/);
+  if (m && JRDOKO_LINES.includes(m[1])) {
+    return relayJson(request, "jrdoko:" + m[1],
+      "https://doko-train.jp/json/trainstatus/" + m[1] + ".json", 15 * 1000);
+  }
+  /* 駅時刻表（どこトレ公式 diagram/station、全日分。発車補完・最終判定用） */
+  m = url.pathname.match(/^\/jrdoko\/station\/([0-9A-Za-z]+)\/(\d{10})_(up|down)$/);
+  if (m && JRDOKO_LINES.includes(m[1])) {
+    return relayJson(request, "jrdoko-st:" + m[1] + ":" + m[2] + m[3],
+      "https://doko-train.jp/json/diagram/station/" + m[1] + "/" + m[2] +
+      "_" + m[3] + ".json", 300 * 1000);
+  }
+  /* 列車別停車駅（diagram/line を線区単位で5分キャッシュし、該当列車だけ返す） */
+  m = url.pathname.match(/^\/jrdoko\/train\/([0-9A-Za-z]+)\/([0-9A-Za-z-]+)$/);
+  if (m && JRDOKO_LINES.includes(m[1])) {
+    const lineId = m[1], trainNo = m[2];
+    let dia = jrDokoDiaCache.get(lineId);
+    if (!dia || Date.now() - dia.at > 300 * 1000) {
+      const upstream = await fetch(
+        "https://doko-train.jp/json/diagram/line/" + lineId + ".json",
+        { headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok)
+        return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+      dia = { at: Date.now(), data: await upstream.json() };
+      jrDokoDiaCache.set(lineId, dia);
+    }
+    const t = (dia.data.DIAGRAM || []).find((x) => String(x.TRAIN_ID) === trainNo);
+    if (!t) return jsonResponse(request, { error: "train not found" }, 404);
+    const stops = (t.SDL || []).map((x) => ({
+      name: x.RLSTC_LNAME || "",
+      time: x.STD || x.STA || "",
+      plan: x.STD || x.STA || "",
+      passing: ![21, 99].includes(Number(x.PASS_CODE)),
+    })).filter((x) => x.name);
+    return jsonResponse(request, {
+      no: String(t.TRAIN_ID), trainType: Number(t.TRAIN_TYPE) || 1,
+      expressCode: Number(t.EXPRESS_CODE) || 1,
+      nickname: t.TRAIN_NNAME || "",
+      dest: t.END_RLSTC_LNAME || "", from: t.START_RLSTC_LNAME || "",
+      cars: Number(t.UNIT_INFO) || null, stops,
+    }, 200, { "Cache-Control": "public, max-age=300" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+async function handleJrShikoku(request, url) {
+  if (url.pathname === "/jrshikoku/position") {
+    if (jrShikokuPosCache.body && Date.now() - jrShikokuPosCache.at < 15 * 1000) {
+      return jsonResponse(request, jrShikokuPosCache.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    }
+    const [data, tt] = await Promise.all([
+      westFetchJson(JRS_BASE + "g?arg1=train&arg2=train", JRS_HEADERS, 2),
+      jrShikokuTimetable().catch(() => ({ byNo: new Map() })),
+    ]);
+    const trains = [];
+    let time = "";
+    for (const t of Array.isArray(data) ? data : []) {
+      if (t.GetDateTime) { time = t.GetDateTime; continue; }
+      if (!t.TrainNum) continue;
+      const stops = tt.byNo.get(String(t.TrainNum)) || [];
+      trains.push({
+        no: String(t.TrainNum), pos: t.Pos || "", dir: t.Direction,
+        type: String(t.Type || "normal").trim(),
+        delay: typeof t.delay === "number" ? t.delay : 0,
+        line: t.Line || "",
+        dest: stops.length ? stops[stops.length - 1].name : "",
+      });
+    }
+    const body = JSON.stringify({ time, trains });
+    jrShikokuPosCache = { at: Date.now(), body };
+    return jsonResponse(request, body, 200, { "Cache-Control": "public, max-age=15" });
+  }
+  if (url.pathname === "/jrshikoku/stops") {
+    const no = url.searchParams.get("no") || "";
+    if (!/^[0-9A-Za-z]{1,12}$/.test(no)) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { byNo } = await jrShikokuTimetable();
+    const stops = (byNo.get(no) || []).map((s) => ({
+      name: s.name,
+      time: /^\d{1,2}:\d{2}$/.test(s.time) ? s.time.padStart(5, "0") : "",
+    }));
+    return jsonResponse(request, { stops }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  if (url.pathname === "/jrshikoku/departures") {
+    const station = url.searchParams.get("station") || "";
+    if (!station || station.length > 30) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    const { byNo } = await jrShikokuTimetable();
+    const out = [];
+    for (const [no, stops] of byNo) {
+      const i = stops.findIndex((s) => s.name === station && s.kind === "発");
+      if (i < 0 || i === stops.length - 1) continue;
+      out.push({
+        time: stops[i].time.padStart(5, "0"), no,
+        dest: stops[stops.length - 1].name,
+        next: stops[i + 1] ? stops[i + 1].name : "",
+        fromName: i === 0 ? "__START__" : "",
+      });
+    }
+    out.sort((a, b) => a.time.localeCompare(b.time));
+    return jsonResponse(request, { departures: out }, 200,
+      { "Cache-Control": "public, max-age=600" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+
+/* ===== 阪急・阪神・南海（2026-12-21 公式アプリ解析・実測） =====
+   阪急: cdn.hankyu-app.com/v1/... x-auth-token必須（アプリ同梱の共通値）。
+     値はコードに書かず env.HANKYU_AUTH_TOKEN（Workerシークレット）から読む。
+     未設定時は503。positions/detail/station/timetable を中継する。
+   阪神: apl.hanshin.co.jp/data/traffic_info.json・ikisaki_{3桁}.json（認証なし）。
+   南海: external-data.nankaiapp.com/tid/trains.json（認証なし、CORS *だが
+     統一のため中継）と api-service.nankaiapp.com/api/v1/diagram/{train,station}
+     （認証なし、CORSなし）。
+   山陽: unkou.sanyo-railway.co.jp へ到達できなかったため未実装。
+     /probe/sanyo でWorker egressからの疎通だけ確認できるようにする。 */
+async function relayJsonCached(request, cacheKey, cacheMs, upstreamUrl, headers) {
+  const cached = relayCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return jsonResponse(request, cached.body, cached.status,
+      { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+  }
+  const upstream = await fetch(upstreamUrl, { headers });
+  const body = await upstream.text();
+  if (upstream.ok) {
+    relayCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
+  }
+  return jsonResponse(request, body, upstream.status,
+    { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
+}
+async function handleHankyu(request, env, url) {
+  const token = env && env.HANKYU_AUTH_TOKEN;
+  if (!token) {
+    return jsonResponse(request, { error: "hankyu not configured" }, 503,
+      { "Cache-Control": "no-store" });
+  }
+  const headers = { "Accept": "application/json", "User-Agent": "Mozilla/5.0",
+    "x-auth-token": token };
+  let m = url.pathname.match(/^\/hankyu\/positions\/([1-9]|10)$/);
+  if (m) {
+    return relayJsonCached(request, "hankyu:positions:" + m[1], 15 * 1000,
+      "https://cdn.hankyu-app.com/v1/train/positions/?train_position_line_id=" + m[1],
+      headers);
+  }
+  if (url.pathname === "/hankyu/detail") {
+    const line = url.searchParams.get("line") || "";
+    const op = url.searchParams.get("op") || "";
+    const dest = url.searchParams.get("dest") || "";
+    if (!/^([1-9]|10)$/.test(line) || !/^[0-9]{1,8}$/.test(op) ||
+        !/^[0-9]{1,6}$/.test(dest) ||
+        [...url.searchParams.keys()].some((k) => !["line", "op", "dest"].includes(k))) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return relayJsonCached(request,
+      "hankyu:detail:" + line + ":" + op + ":" + dest, 20 * 1000,
+      "https://cdn.hankyu-app.com/v1/train/detail/?operation_number=" + op +
+      "&train_position_line_id=" + line + "&line_destination_id=" + dest,
+      headers);
+  }
+  m = url.pathname.match(/^\/hankyu\/station\/([0-9]{1,4})(\/timetable)?$/);
+  if (m) {
+    if (m[2]) {
+      const dir = url.searchParams.get("dir") || "";
+      if (!/^[0-9]{1,6}$/.test(dir) ||
+          [...url.searchParams.keys()].some((k) => k !== "dir")) {
+        return jsonResponse(request, { error: "bad request" }, 400);
+      }
+      return relayJsonCached(request,
+        "hankyu:station-tt:" + m[1] + ":" + dir, 20 * 1000,
+        "https://cdn.hankyu-app.com/v1/station/" + m[1] +
+        "/timetable/?station_line_direction_id=" + dir, headers);
+    }
+    return relayJsonCached(request, "hankyu:station:" + m[1], 3600 * 1000,
+      "https://cdn.hankyu-app.com/v1/station/" + m[1] + "/", headers);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+async function handleHanshin(request, url) {
+  const headers = { "Accept": "application/json", "User-Agent": "Mozilla/5.0" };
+  if (url.pathname === "/hanshin/traffic") {
+    return relayJsonCached(request, "hanshin:traffic", 15 * 1000,
+      "https://apl.hanshin.co.jp/data/traffic_info.json", headers);
+  }
+  const m = url.pathname.match(/^\/hanshin\/ikisaki\/([0-9]{3})$/);
+  if (m) {
+    return relayJsonCached(request, "hanshin:ikisaki:" + m[1], 20 * 1000,
+      "https://apl.hanshin.co.jp/data/ikisaki_" + m[1] + ".json", headers);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+async function handleNankai(request, url) {
+  const headers = { "Accept": "application/json", "User-Agent": "Mozilla/5.0" };
+  if (url.pathname === "/nankai/trains") {
+    return relayJsonCached(request, "nankai:trains", 15 * 1000,
+      "https://external-data.nankaiapp.com/tid/trains.json", headers);
+  }
+  if (url.pathname === "/nankai/diagram/train" ||
+      url.pathname === "/nankai/diagram/station") {
+    const isTrain = url.pathname.endsWith("/train");
+    const spec = isTrain
+      ? { dia_kind: /^[12]$/, interface_no: /^[0-9]{1,3}$/,
+          base_time: /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/,
+          train_number: /^[0-9A-Za-z]{1,8}$/ }
+      : { dia_kind: /^[12]$/, interface_no: /^[0-9]{1,3}$/,
+          station_id: /^[0-9]{1,4}$/,
+          current_time: /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/ };
+    const q = new URLSearchParams();
+    for (const [key, re] of Object.entries(spec)) {
+      const v = url.searchParams.get(key) || "";
+      if (!re.test(v)) return jsonResponse(request, { error: "bad request" }, 400);
+      q.set(key, v);
+    }
+    if ([...url.searchParams.keys()].some((k) => !(k in spec))) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    /* station は current_time を除いてキャッシュ（全日分が返る） */
+    const cacheKey = isTrain
+      ? "nankai:diagram-train:" + q.toString()
+      : "nankai:diagram-station:" + q.get("dia_kind") + ":" +
+        q.get("interface_no") + ":" + q.get("station_id") + ":" +
+        q.get("current_time").slice(0, 4);
+    return relayJsonCached(request, cacheKey, isTrain ? 20 * 1000 : 120 * 1000,
+      "https://api-service.nankaiapp.com/api/v1/diagram/" +
+      (isTrain ? "train" : "station") + "?" + q.toString(), headers);
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* 403組・JR四国の疎通確認用プローブ（本体は中継しない） */
+const PROBE_TARGETS = {
+  jrcentral: "https://traininfo.jr-central.co.jp/zairaisen/",
+  jrkyushu: "https://www.goto-mirai.jrkyushu.co.jp/",
+  osakametro: "https://static.mobility-operation-info.emetro-app.osakametro.co.jp/prod/v1/public/trainlocation/trainlocation.json",
+  jrshikoku: "https://train.jr-shikoku.co.jp/",
+  sanyo: "https://unkou.sanyo-railway.co.jp/app/h1/html/index.html",
+};
+async function handleProbe(request, url) {
+  const m = url.pathname.match(/^\/probe\/([a-z]+)$/);
+  if (!m || !PROBE_TARGETS[m[1]]) {
+    return jsonResponse(request, { error: "not allowed" }, 404);
+  }
+  try {
+    const upstream = await fetch(PROBE_TARGETS[m[1]],
+      { headers: { "User-Agent": "Mozilla/5.0", "Accept": "application/json,text/html" } });
+    const body = await upstream.text();
+    return jsonResponse(request, {
+      target: m[1], status: upstream.status,
+      contentType: upstream.headers.get("content-type") || "",
+      bytes: body.length, head: body.slice(0, 200),
+    }, 200, { "Cache-Control": "no-store" });
+  } catch (e) {
+    return jsonResponse(request,
+      { target: m[1], status: 0, error: String(e && e.message || e) }, 200,
+      { "Cache-Control": "no-store" });
+  }
+}
+
+/* --- バス接近情報（公式バスロケ統合・2026-12-23） ---
+   都営バス: ODPT公開API（キー不要・CC BY 4.0）。
+   odpt:Bus（車両位置）＋ odpt:BusroutePattern（停留所順序）から
+   指定停留所への接近（何個前か）を計算して返す。
+   パターンは約3.2MBあるためWorker側で保持・抽出し、クライアントへは
+   停留所名一覧と接近リストだけを返す。 */
+async function toeiBusPatterns() {
+  const cached = relayCache.get("bus:toei:patterns");
+  if (cached && Date.now() - cached.at < 6 * 3600 * 1000) return cached.body;
+  const upstream = await fetch(
+    "https://api-public.odpt.org/api/v4/odpt:BusroutePattern" +
+    "?odpt:operator=odpt.Operator:Toei",
+    { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!upstream.ok) throw new Error("upstream " + upstream.status);
+  const data = await upstream.json();
+  const patterns = new Map();
+  const stops = new Set();
+  for (const p of data || []) {
+    const order = (p["odpt:busstopPoleOrder"] || [])
+      .slice().sort((a, b) => (a["odpt:index"] || 0) - (b["odpt:index"] || 0))
+      .map((s) => ({ id: s["odpt:busstopPole"] || "", name: s["odpt:note"] || "" }));
+    for (const s of order) if (s.name) stops.add(s.name);
+    patterns.set(p["owl:sameAs"], {
+      title: p["dc:title"] || "", order });
+  }
+  const body = { patterns, stops: [...stops].sort() };
+  relayCache.set("bus:toei:patterns", { at: Date.now(), body });
+  return body;
+}
+async function handleBus(request, url) {
+  if (url.pathname === "/bus/toei/stops") {
+    const q = (url.searchParams.get("q") || "").trim();
+    try {
+      const { stops } = await toeiBusPatterns();
+      const hit = q ? stops.filter((s) => s.includes(q)) : stops;
+      return jsonResponse(request,
+        { stops: hit.slice(0, 80), total: hit.length }, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  if (url.pathname === "/bus/toei/approach") {
+    const stop = (url.searchParams.get("stop") || "").trim();
+    if (!stop) return jsonResponse(request, { error: "stop required" }, 400);
+    try {
+      const { patterns } = await toeiBusPatterns();
+      const cached = relayCache.get("bus:toei:buses");
+      let buses;
+      if (cached && Date.now() - cached.at < 20 * 1000) buses = cached.body;
+      else {
+        const upstream = await fetch(
+          "https://api-public.odpt.org/api/v4/odpt:Bus" +
+          "?odpt:operator=odpt.Operator:Toei",
+          { headers: { "User-Agent": "Mozilla/5.0" } });
+        if (!upstream.ok)
+          return jsonResponse(request,
+            { error: "upstream " + upstream.status }, 502);
+        buses = await upstream.json();
+        relayCache.set("bus:toei:buses", { at: Date.now(), body: buses });
+      }
+      const out = [];
+      for (const b of buses || []) {
+        const pat = patterns.get(b["odpt:busroutePattern"]);
+        if (!pat) continue;
+        const order = pat.order;
+        const targetIdx = order.findIndex((s) => s.name === stop);
+        if (targetIdx < 0) continue;
+        const fromId = b["odpt:fromBusstopPole"] || "";
+        const toId = b["odpt:toBusstopPole"] || "";
+        let fromIdx = order.findIndex((s) => s.id === fromId);
+        const toIdx = order.findIndex((s) => s.id === toId);
+        if (fromIdx < 0 && toIdx >= 0) fromIdx = toIdx - 1;
+        if (fromIdx < 0) continue;
+        /* 対象停留所を既に過ぎたバスは出さない。
+           fromIdx は直近通過停留所。対象が次の停留所なら「まもなく」。 */
+        const stopsAway = targetIdx - fromIdx;
+        if (stopsAway <= 0) continue;
+        const note = String(b["odpt:note"] || "");
+        const routeName = note.split(/\s+/)[0] || "";
+        const dest = order[order.length - 1]?.name || "";
+        out.push({
+          company: "都営バス", route: routeName, dest,
+          stopsAway,
+          fromStop: order[fromIdx]?.name || "",
+          nextStop: order[fromIdx + 1]?.name || "",
+          vehicle: b["odpt:busNumber"] || "",
+          updated: b["dc:date"] || "",
+        });
+      }
+      out.sort((a, b) => a.stopsAway - b.stopsAway);
+      return jsonResponse(request,
+        { stop, buses: out.slice(0, 40), total: out.length }, 200,
+        { "Cache-Control": "public, max-age=20" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 神奈川中央交通: 公式バスロケ（区間指定型）。
+     バス停検索はプレーンテキスト、接近はShift_JIS HTMLをパース。 */
+  if (url.pathname === "/bus/kanachu/stops") {
+    const q = (url.searchParams.get("q") || "").trim();
+    if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+    try {
+      const upstream = await fetch(
+        "https://real.kanachu.jp/sp/StopList?fromToCd=1&q=" +
+        encodeURIComponent(q),
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok)
+        return jsonResponse(request,
+          { error: "upstream " + upstream.status }, 502);
+      const text = await upstream.text();
+      const stops = [];
+      for (const line of text.split(/\r?\n/).slice(1)) {
+        const m = line.match(/^(.+),(\d+)$/);
+        if (!m) continue;
+        stops.push({ name: m[1].replace(/\([^)]*\)$/, ""), code: m[2] });
+      }
+      return jsonResponse(request,
+        { stops: stops.slice(0, 80), total: stops.length }, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  if (url.pathname === "/bus/kanachu/approach") {
+    let from = url.searchParams.get("from") || "";
+    let to = url.searchParams.get("to") || "";
+    const resolveKanachu = async (name) => {
+      if (/^\d+$/.test(name)) return name;
+      const up = await fetch(
+        "https://real.kanachu.jp/sp/StopList?fromToCd=1&q=" +
+        encodeURIComponent(name),
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!up.ok) return "";
+      let first = "";
+      for (const line of (await up.text()).split(/\r?\n/).slice(1)) {
+        const mm = line.match(/^(.+),(\d+)$/);
+        if (!mm) continue;
+        if (!first) first = mm[2];
+        if (mm[1].replace(/\([^)]*\)$/, "") === name) return mm[2];
+      }
+      return first;
+    };
+    from = await resolveKanachu(from);
+    to = await resolveKanachu(to);
+    if (!from || !to)
+      return jsonResponse(request, { buses: [], total: 0 }, 200);
+    try {
+      const upstream = await fetch(
+        "https://real.kanachu.jp/sp/DisplayApproachInfo?fNO=" + from +
+        "&tNO=" + to, { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok)
+        return jsonResponse(request,
+          { error: "upstream " + upstream.status }, 502);
+      const html = new TextDecoder("shift_jis")
+        .decode(await upstream.arrayBuffer());
+      const text = html
+        .replace(/<script[\s\S]*?<\/script>/g, " ")
+        .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")
+        .replace(/\s+/g, " ");
+      const buses = [];
+      const re = /系統\s+(\S+)\s+バスルートを表示\s+行先\s+(\S+)\s+経由\s+(\S+)\s+車両番号\s+(\S+)[\s\S]*?接近情報\s+(?:\d+:\d+現在\s+)?(.+?)\s+再読み込み\s+目的地までの所要時分\s+(\d+)分[\s\S]*?(\d+番のりば)?/g;
+      let m;
+      while ((m = re.exec(text)) && buses.length < 20) {
+        buses.push({ company: "神奈川中央交通", route: m[1], dest: m[2],
+          via: m[3], vehicle: m[4], note: m[5].trim(),
+          minutes: null, stopsAway: null, rideMinutes: +m[6],
+          pole: m[7] || "" });
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* WGP系（NEC）公式バスナビ共通。停留所名キー・区間指定型。
+     「バスあと何分」収録のWGP全社を同じ経路で叩く。
+     共同運行便は会社名付きで混ざって返る（同時表示の実態）。 */
+  const BUS_WGP = {
+    odakyubus: ["https://odakyu.bus-navigation.jp", "小田急バス"],
+    sotetsubus: ["https://sotetsu-bus.bus-navigation.jp", "相鉄バス"],
+    kantobus_tokyo: ["https://kanto-bus.bus-navigation.jp", "関東バス"],
+    kawasakibus: ["https://kcbn.bus-navigation.jp", "川崎市バス"],
+    rinkobus: ["https://rinkobus.bus-navigation.jp", "臨港バス"],
+    kantobus_tochigi: ["https://kantobus.bus-navigation.jp", "関東自動車"],
+    toyobus: ["https://toyo-bus.bus-navigation.jp", "東洋バス"],
+    kominatobus: ["https://kominato-bus.bus-navigation.jp", "小湊バス"],
+    enodenbus: ["https://enoden-bus.bus-navigation.jp", "江ノ電バス"],
+    izuhakonebus: ["https://izuhakone.bus-navigation.jp", "伊豆箱根バス"],
+    sendaibus: ["https://www.dokobasu.kotsu.city.sendai.jp", "仙台市バス"],
+    yamakobus: ["https://yamakobus.bus-navigation.jp", "山交バス"],
+    hachinohebus: ["https://city-hachinohe.bus-navigation.jp", "八戸市営バス"],
+    aizubus: ["https://aizubus.bus-navigation.jp", "会津バス"],
+    hakobus: ["https://hakobus.bus-navigation.jp", "函館バス"],
+  };
+  const BUS_JOINT_COMPANIES = ["神奈川中央交通", "小田急バス", "相鉄バス",
+    "関東バス", "川崎市バス", "臨港バス", "関東自動車", "東洋バス",
+    "小湊バス", "江ノ電バス", "伊豆箱根バス", "仙台市バス", "山交バス",
+    "八戸市営バス", "会津バス", "函館バス", "京王バス", "西東京バス",
+    "東急バス", "横浜市営バス", "都営バス"];
+  const busText = (html) => html
+    .replace(/<script[\s\S]*?<\/script>/g, " ")
+    .replace(/<style[\s\S]*?<\/style>/g, " ")
+    .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  const wgp = url.pathname.match(/^\/bus\/([a-z_]+)\/(stops|approach)$/);
+  if (wgp && BUS_WGP[wgp[1]]) {
+    const [host, company] = BUS_WGP[wgp[1]];
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const upstream = await fetch(host + "/wgsys/wgp/fromsearch.htm", {
+          method: "POST",
+          headers: { "User-Agent": "Mozilla/5.0",
+            "Content-Type": "application/x-www-form-urlencoded" },
+          body: "term=" + encodeURIComponent(q) +
+            "&language=ja&gps=false&mapFlag=false" });
+        if (!upstream.ok)
+          return jsonResponse(request,
+            { error: "upstream " + upstream.status }, 502);
+        const data = await upstream.json();
+        const stops = (data || [])
+          .filter((x) => String(x.stopType) === "1")
+          .map((x) => ({ name: x.stopName, code: x.stopName }));
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const sess = await fetch(host + "/wgsys/wgp/fromsearch.htm", {
+        method: "POST",
+        headers: { "User-Agent": "Mozilla/5.0",
+          "Content-Type": "application/x-www-form-urlencoded" },
+        body: "term=" + encodeURIComponent(from) +
+          "&language=ja&gps=false&mapFlag=false" });
+      const cookie = (sess.headers.get("set-cookie") || "").split(";")[0];
+      await sess.text();
+      const upstream = await fetch(host + "/wgsys/wgp/bus.htm?from=" +
+        encodeURIComponent(from) + "&fromType=1&to=" +
+        encodeURIComponent(to) + "&toType=1&locale=ja&bsid=1",
+        { headers: { "User-Agent": "Mozilla/5.0",
+          "Accept-Language": "ja", "Referer": host + "/wgsys/wgp/",
+          ...(cookie ? { Cookie: cookie } : {}) } });
+      if (!upstream.ok)
+        return jsonResponse(request,
+          { error: "upstream " + upstream.status }, 502);
+      let text = busText(await upstream.text());
+      const cut = text.indexOf("凡例");
+      if (cut > 0) text = text.slice(0, cut);
+      const buses = [];
+      /* A/B/C/D型共通: 「系統 [経由 経由] 行先 行き …」ブロック単位。
+         所要時間・発車予測・到着予測の位置は会社ごとに違うため
+         ブロック内から個別に拾う。 */
+      const re = /(\S+)\s+(?:(\S+)\s+経由\s+)?(\S+)\s+行き/g;
+      const hits = [...text.matchAll(re)]
+        .filter((m) => /[0-9０-９]/.test(m[1]) && m[1].length <= 12);
+      for (let i = 0; i < hits.length && buses.length < 20; i++) {
+        const m = hits[i];
+        const seg = text.slice(m.index,
+          i + 1 < hits.length ? hits[i + 1].index : undefined);
+        const ride = seg.match(/所要時間(?:\(目安\))?：\s*(\d+)\s*分/);
+        const dep = seg.match(/(?:発車予測|予測)\s*(\d+:\d+)/) ||
+          seg.match(/(?:予定時刻|計画時刻|時刻表)\s*(\d+:\d+)/);
+        const arr = seg.match(/到着予測\s*(\d+:\d+)/);
+        const noteM = seg.match(
+          /(まもなく発車します|約\s*\d+\s*分で発車します|\d+\s*個前の停留所を通過)/);
+        const before = text.slice(Math.max(0, m.index - 30), m.index);
+        const away = before.match(/(\d+)\s*個前の停留所を通過/) ||
+          seg.match(/(\d+)\s*個前の停留所を通過/);
+        const joint = BUS_JOINT_COMPANIES.find((c) =>
+          c !== company && seg.includes(c));
+        const mins = seg.match(/約\s*(\d+)\s*分で発車します/);
+        buses.push({ company: joint || company, route: m[1],
+          via: (m[2] || "").replace(/経由$/, ""), dest: m[3],
+          rideMinutes: ride ? +ride[1] : null,
+          depTime: dep ? dep[1] : "", arrTime: arr ? arr[1] : "",
+          minutes: mins ? +mins[1] : null,
+          stopsAway: away ? +away[1] : null,
+          note: noteM ? noteM[1].replace(/\s+/g, "") :
+            (dep ? dep[1] + "発車予測" : "") });
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* BusVision系（新京成・立川）: 検索は擬似JSON、接近はHTML。 */
+  const BUS_VISION = {
+    shinkeiseibus: ["skbus", 1, "新京成バス"],
+    tachikawabus: ["tachikawabus", 14, "立川バス"],
+  };
+  if (wgp && BUS_VISION[wgp[1]]) {
+    const [slug, customerCd, company] = BUS_VISION[wgp[1]];
+    const base = "https://bus-vision.jp/" + slug + "/view/";
+    const searchStops = async (q) => {
+      const upstream = await fetch(base + "teeda.ajax", {
+        method: "POST",
+        headers: { "User-Agent": "Mozilla/5.0",
+          "Content-Type": "application/x-www-form-urlencoded" },
+        body: "component=searchStopPage&action=ajaxGetStopFrom&customerCd=" +
+          customerCd + "&stopNmFrom=" + encodeURIComponent(q) +
+          "&stopCdTo=-1&lang=0" });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const text = await upstream.text();
+      return [...text.matchAll(/\{value:(\d+),label:"([^"]+)"\}/g)]
+        .map((m) => ({ name: m[2], code: m[1] }));
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const resolve = async (name) => {
+        if (/^\d+$/.test(name)) return name;
+        const hits = await searchStops(name);
+        return (hits.find((h) => h.name === name) || hits[0] || {}).code || "";
+      };
+      const fromCd = await resolve(from);
+      const toCd = await resolve(to);
+      if (!fromCd || !toCd)
+        return jsonResponse(request, { buses: [], total: 0 }, 200);
+      const upstream = await fetch(base +
+        "approach.html?searchAD=-1&stopCdFrom=" + fromCd +
+        "&stopCdTo=" + toCd,
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok)
+        return jsonResponse(request,
+          { error: "upstream " + upstream.status }, 502);
+      const text = busText(await upstream.text());
+      const buses = [];
+      const re = /(\d+:\d+)発\s*⇒\s*(\d+:\d+)着（(?:予測|予定)）\s*(\S+)\s+(\S+?)行き/g;
+      let m;
+      while ((m = re.exec(text)) && buses.length < 20) {
+        const seg = text.slice(m.index, m.index + 400);
+        const delay = seg.match(/約(\d+)分遅れ/);
+        const away = seg.match(/（\s*(\d+)個前\s*）/);
+        buses.push({ company, route: m[3], dest: m[4],
+          depTime: m[1], arrTime: m[2], minutes: null,
+          stopsAway: away ? +away[1] : null,
+          delay: delay ? +delay[1] : null,
+          note: m[1] + "発車予定" });
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 東急バス blsys: 停留所検索→のりば一覧→のりば別接近を集約。 */
+  if (wgp && wgp[1] === "tokyubus") {
+    const host = "https://tokyu.bus-location.jp/blsys/navis";
+    const ua = { "User-Agent": "Mozilla/5.0" };
+    const searchStops = async (q) => {
+      const upstream = await fetch(host + "?VID=ssp&EID=nt&DSN=" +
+        encodeURIComponent(q), { headers: ua });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const html = await upstream.text();
+      return [...html.matchAll(
+        /linkSelect\('nt','(\d+)'\);">([^<]+)</g)]
+        .map((m) => ({ name: m[2], code: m[1] }));
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from) return jsonResponse(request, { error: "from required" }, 400);
+      let fromCd = from, fromName = from;
+      if (!/^\d+$/.test(from)) {
+        const hits = await searchStops(from);
+        const hit = hits.find((h) => h.name === from) || hits[0];
+        if (!hit) return jsonResponse(request, { buses: [], total: 0 }, 200);
+        fromCd = hit.code; fromName = hit.name;
+      }
+      /* セッションが要るため、検索→のりば一覧を同一クッキーで辿る */
+      const first = await fetch(host + "?VID=ssp&EID=nt&DSN=" +
+        encodeURIComponent(fromName), { headers: ua });
+      const cookie = (first.headers.get("set-cookie") || "")
+        .split(";")[0];
+      await first.text();
+      const lsp = await fetch(host + "?VID=lsp&EID=nt&PRM=&SCT=2&DSN=" +
+        encodeURIComponent(fromName) + "&FDSN=0&DSMK=" + fromCd,
+        { headers: { ...ua, Cookie: cookie } });
+      const lspHtml = await lsp.text();
+      const poles = [...lspHtml.matchAll(/linkNext\('nt','(\d+)'\)/g)]
+        .map((m) => m[1]).slice(0, 16);
+      const buses = [];
+      for (const pole of poles) {
+        const r = await fetch(host + "?VID=ldt&EID=nt&DSMK=" + fromCd +
+          "&DPMK=" + pole + "&FDSN=0&PRM=&SCT=2",
+          { headers: { ...ua, Cookie: cookie } });
+        if (!r.ok) continue;
+        const text = busText(await r.text());
+        const re = /(\S+)\s+(?:終\))?(?:\(折\))?(\S+?)行\s+(到着済|まもなく|(\d+)つ前の停留所|(\d+)分待ち)/g;
+        let m;
+        while ((m = re.exec(text)) && buses.length < 40) {
+          if (to && m[2] !== to && !m[2].includes(to) &&
+              !to.includes(m[2]) &&
+              !to.startsWith(m[2].slice(0, 2))) continue;
+          buses.push({ company: "東急バス", route: m[1], dest: m[2],
+            minutes: m[5] ? +m[5] : null,
+            stopsAway: m[4] ? +m[4] : null,
+            note: m[3] === "到着済" ? "まもなく発車" : m[3] });
+        }
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 横浜市営バス BLT系: 検索JSON→のりば→接近。 */
+  if (wgp && wgp[1] === "yokohamabus") {
+    const host = "https://navi.hamabus.city.yokohama.lg.jp";
+    const ua = { "User-Agent": "Mozilla/5.0" };
+    const searchStops = async (q) => {
+      const upstream = await fetch(host +
+        "/koutuu/smart/common/suggest/SuggestNodeList/json?input=" +
+        encodeURIComponent(q) + "&offset=0&limit=30&type=json&nodeType=",
+        { headers: ua });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const data = await upstream.json();
+      return (data.items || []).map((x) => ({ name: x.name, code: x.id }));
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from) return jsonResponse(request, { error: "from required" }, 400);
+      let fromId = from;
+      if (!/^\d+$/.test(from)) {
+        const hits = await searchStops(from);
+        const hit = hits.find((h) => h.name === from) || hits[0];
+        if (!hit) return jsonResponse(request, { buses: [], total: 0 }, 200);
+        fromId = hit.code;
+      }
+      let toId = "";
+      if (to && /^\d+$/.test(to)) toId = to;
+      else if (to) {
+        const hits = await searchStops(to);
+        toId = (hits.find((h) => h.name === to) || hits[0] || {}).code || "";
+      }
+      const r = await fetch(host +
+        "/koutuu/smart/location/BusLocationResult?startId=" + fromId +
+        (toId ? "&goalId=" + toId : ""),
+        { headers: ua });
+      if (!r.ok)
+        return jsonResponse(request, { error: "upstream " + r.status }, 502);
+      const html = await r.text();
+      const poleIds = [...html.matchAll(/poleId=(\d+)/g)]
+        .map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i)
+        .slice(0, 16);
+      const buses = [];
+      for (const poleId of poleIds) {
+        const pr = await fetch(host +
+          "/koutuu/smart/location/BusLocationSearchTargetCourse?startId=" +
+          fromId + "&poleId=" + poleId, { headers: ua });
+        if (!pr.ok) continue;
+        const text = busText(await pr.text());
+        const re = /(\S+)\s+(\S+?)ゆき\s+(?:(\d+:\d+)に当該バス停を発車予定|あと約(\d+)分|まもなく)/g;
+        let m;
+        while ((m = re.exec(text)) && buses.length < 40) {
+          if (to && m[2] !== to && !m[2].includes(to) &&
+              !to.includes(m[2])) continue;
+          if (!/[0-9０-９]/.test(m[1])) continue;
+          buses.push({ company: "横浜市営バス", route: m[1], dest: m[2],
+            depTime: m[3] || "", minutes: m[4] ? +m[4] : null,
+            stopsAway: null,
+            note: m[3] ? m[3] + "発車予定" : (m[4] ? "あと約" + m[4] + "分" : "まもなく") });
+        }
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* NAVITIME系（西武・東武・京成・国際興業・京王/西東京）:
+     APK記載の transfer-cloud / transfer 経路をそのまま叩く。 */
+  const BUS_NAVITIME = {
+    seibubus: ["seibubus", "西武バス"],
+    tobubus: ["tobubus", "東武バス"],
+    keiseibus: ["keiseibus-group", "京成バス"],
+    kokusaibus: ["5931bus", "国際興業バス"],
+  };
+  if (wgp && (BUS_NAVITIME[wgp[1]] || wgp[1] === "keiobus")) {
+    const ua = { "User-Agent": "Mozilla/5.0", "Accept-Language": "ja" };
+    try {
+      if (wgp[1] === "keiobus") {
+        /* 京王バス・西東京バス BLT系 bus-navi */
+        const host = "https://transfer.navitime.biz/bus-navi";
+        const searchStops = async (q) => {
+          const upstream = await fetch(host +
+            "/smart/common/suggest/SuggestNodeList/json?input=" +
+            encodeURIComponent(q) + "&offset=0&limit=30&type=json&nodeType=",
+            { headers: ua });
+          if (!upstream.ok) throw new Error("upstream " + upstream.status);
+          const data = await upstream.json();
+          return (data.items || []).map((x) => ({ name: x.name, code: x.id }));
+        };
+        if (wgp[2] === "stops") {
+          const q = (url.searchParams.get("q") || "").trim();
+          if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+          const stops = await searchStops(q);
+          return jsonResponse(request,
+            { stops: stops.slice(0, 80), total: stops.length }, 200,
+            { "Cache-Control": "public, max-age=3600" });
+        }
+        const from = url.searchParams.get("from") || "";
+        const to = url.searchParams.get("to") || "";
+        if (!from) return jsonResponse(request, { error: "from required" }, 400);
+        let fromId = from;
+        if (!/^\d+$/.test(from)) {
+          const hits = await searchStops(from);
+          const hit = hits.find((h) => h.name === from) || hits[0];
+          if (!hit) return jsonResponse(request, { buses: [], total: 0 }, 200);
+          fromId = hit.code;
+        }
+        let toId = "";
+        if (to && /^\d+$/.test(to)) toId = to;
+        else if (to) {
+          const hits = await searchStops(to);
+          toId = (hits.find((h) => h.name === to) || hits[0] || {}).code || "";
+        }
+        const r = await fetch(host +
+          "/smart/location/BusLocationResult?startId=" + fromId +
+          (toId ? "&goalId=" + toId : "") + "&sort=predictionDep",
+          { headers: ua });
+        if (!r.ok)
+          return jsonResponse(request,
+            { error: "upstream " + r.status }, 502);
+        const text = busText(await r.text());
+        const buses = [];
+        const re = /(\S+)\s+(\S+?)行き[\s\S]{0,300}?(まもなく|発車まで約(\d+)分|あと約(\d+)分|(\d+)分後|(\d+)個前)/g;
+        let m;
+        while ((m = re.exec(text)) && buses.length < 40) {
+          buses.push({ company: "京王バス・西東京バス", route: m[1],
+            dest: m[2],
+            minutes: m[4] ? +m[4] : (m[5] ? +m[5] : (m[6] ? +m[6] : null)),
+            stopsAway: m[7] ? +m[7] : null, note: m[3] });
+        }
+        return jsonResponse(request, { buses, total: buses.length }, 200,
+          { "Cache-Control": "public, max-age=30" });
+      }
+      const [slug, company] = BUS_NAVITIME[wgp[1]];
+      const host = "https://transfer-cloud.navitime.biz";
+      const searchStops = async (q) => {
+        const upstream = await fetch(host + "/apiv1/" + slug +
+          "/busstops?name=" + encodeURIComponent(q), { headers: ua });
+        if (!upstream.ok) throw new Error("upstream " + upstream.status);
+        const data = await upstream.json();
+        const items = data.busstops || data.items || data || [];
+        return (Array.isArray(items) ? items : []).map((x) => ({
+          name: x.name || x.busstopName || "",
+          code: String(x.id || x.busstopId || x.code || "") }))
+          .filter((x) => x.name && x.code);
+      };
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from) return jsonResponse(request, { error: "from required" }, 400);
+      let fromId = from;
+      if (!/^\d+$/.test(from)) {
+        const hits = await searchStops(from);
+        const hit = hits.find((h) => h.name === from) || hits[0];
+        if (!hit) return jsonResponse(request, { buses: [], total: 0 }, 200);
+        fromId = hit.code;
+      }
+      let toId = "";
+      if (to && /^\d+$/.test(to)) toId = to;
+      else if (to) {
+        const hits = await searchStops(to);
+        toId = (hits.find((h) => h.name === to) || hits[0] || {}).code || "";
+      }
+      const r = await fetch(host + "/" + slug +
+        "/approachings?departure-busstop=" + fromId +
+        (toId ? "&arrival-busstop=" + toId : ""), { headers: ua });
+      if (!r.ok)
+        return jsonResponse(request, { error: "upstream " + r.status }, 502);
+      const text = busText(await r.text());
+      const buses = [];
+      const re = /(\S+)\s+(\S+?)行き[\s\S]{0,300}?(まもなく|あと約(\d+)分|(\d+)分後|(\d+)個前)/g;
+      let m;
+      while ((m = re.exec(text)) && buses.length < 40) {
+        buses.push({ company, route: m[1], dest: m[2],
+          minutes: m[4] ? +m[4] : (m[5] ? +m[5] : null),
+          stopsAway: m[6] ? +m[6] : null, note: m[3] });
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+
+/* --- 全国追加事業者（2026-12-23実測） --- */
+async function handleExtraOperators(request, url) {
+  /* 江ノ電: Referer必須・CORSなし */
+  if (url.pathname === "/enoden/trains") {
+    const cached = relayCache.get("enoden:trains");
+    if (cached && Date.now() - cached.at < 10 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=10" });
+    const upstream = await fetch(
+      "https://www.enoden-location.jp/Home/TrainList?mode=1",
+      { headers: { "Referer": "https://www.enoden-location.jp/?mode=1",
+        "User-Agent": "Mozilla/5.0" } });
+    const body = await upstream.text();
+    if (upstream.ok)
+      relayCache.set("enoden:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, upstream.status,
+      { "Cache-Control": "public, max-age=10" });
+  }
+  /* IGR: ジョルダンMovEasy JSON（約155KB・5言語）からjaのみ抽出 */
+  if (url.pathname === "/igr/trains") {
+    const cached = relayCache.get("igr:trains");
+    if (cached && Date.now() - cached.at < 15 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    const upstream = await fetch(
+      "https://igr.jorudan.biz/contents/realtime_info.json",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    const data = await upstream.json();
+    const ja = (v) => (v && typeof v === "object" ? (v.ja || "") : (v || ""));
+    const out = { filedate: ja(data.filedate), datas: (data.datas || []).map((slot) => ({
+      disp_name: slot.disp_name || "", direction: slot.direction,
+      datas: (slot.datas || []).map((r) => {
+        const tt = r.timetable || {};
+        return { line_no: r.line_no || "", delay: r.dely_time_min || 0,
+          type: ja(tt.line_kubun_ml), dest: ja(tt.shuten_ml),
+          stations: (tt.stations || []).map((s) => ({
+            name: ja(s.station_ml), arr: ja(s.arr_time), dep: ja(s.dep_time),
+            arrDely: ja(s.arr_time_dely), depDely: ja(s.dep_time_dely),
+            passed: s.is_passed ? 1 : 0 })) };
+      }) })) };
+    const body = JSON.stringify(out);
+    relayCache.set("igr:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, 200,
+      { "Cache-Control": "public, max-age=15" });
+  }
+  /* 青い森: 公式SVG（httpのみ）を取得して列車スロットをJSON化 */
+  if (url.pathname === "/aoimori/trains") {
+    const cached = relayCache.get("aoimori:trains");
+    if (cached && Date.now() - cached.at < 30 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=30" });
+    const upstream = await fetch("http://aoimoriunkou.xsrv.jp/aoi_jp.svg",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    const svg = await upstream.text();
+    const date = (svg.match(/date="([^"]*)"/) || [])[1] || "";
+    const trains = [];
+    const slotRe = /<svg id="(up|dw)"[^>]*style="display:(none|inherit);?"[^>]*>([\s\S]*?)<\/svg>/g;
+    let m;
+    while ((m = slotRe.exec(svg))) {
+      if (m[2] !== "inherit") continue;
+      const path = m[3].match(/<path id="(\d{4})"[^>]*text1="([^"]*)"[^>]*text2="([^"]*)"[^>]*text3="([^"]*)"[^>]*text4="([^"]*)"/);
+      if (!path || !path[2]) continue;
+      trains.push({ slot: +path[1].slice(0, 2), up: m[1] === "up",
+        dest: path[2], type: path[3].replace(/[▲▼]/g, "").trim() || "普通",
+        label: path[4], delay: parseInt(path[5], 10) || 0 });
+    }
+    const body = JSON.stringify({ date, trains });
+    relayCache.set("aoimori:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, 200,
+      { "Cache-Control": "public, max-age=30" });
+  }
+  /* IRいしかわ: ODPT風JSON（CORS遮断のため中継） */
+  if (url.pathname === "/irishikawa/trains") {
+    const cached = relayCache.get("ir:trains");
+    if (cached && Date.now() - cached.at < 15 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    const upstream = await fetch(
+      "https://www.ishikawa-railway.jp/api/v1/trains",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    const body = await upstream.text();
+    if (upstream.ok)
+      relayCache.set("ir:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, upstream.status,
+      { "Cache-Control": "public, max-age=15" });
+  }
+  /* ハピラインふくい: ハピラインNAVI traffic_info.json 中継 */
+  if (url.pathname === "/hapiline/trains") {
+    const cached = relayCache.get("hapi:trains");
+    if (cached && Date.now() - cached.at < 15 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=15" });
+    const upstream = await fetch(
+      "https://trainlocation.hapi-line.co.jp/data/traffic_info.json?" +
+        Date.now(),
+      { headers: { "User-Agent": "Mozilla/5.0",
+        "Referer": "https://trainlocation.hapi-line.co.jp/" } });
+    const body = await upstream.text();
+    if (upstream.ok)
+      relayCache.set("hapi:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, upstream.status,
+      { "Cache-Control": "public, max-age=15" });
+  }
+  /* 富山地鉄市内・万葉線: buscatch GTFS-RT (.pb) バイナリ中継 */
+  const gtfsrt = url.pathname.match(/^\/gtfsrt\/(toyama|manyo)$/);
+  if (gtfsrt) {
+    const key = "gtfsrt:" + gtfsrt[1];
+    const cached = relayCache.get(key);
+    if (cached && Date.now() - cached.at < 15 * 1000)
+      return new Response(cached.body, { status: 200, headers: {
+        "Content-Type": "application/x-protobuf",
+        "Cache-Control": "public, max-age=15", ...corsHeaders(request) } });
+    const upstream = await fetch(
+      "https://gtfs-rt-files.buscatch.jp/toyama/" +
+        (gtfsrt[1] === "toyama" ? "chitetsu_tram" : "manyo_line") +
+        "/VehiclePositions.pb",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    const body = await upstream.arrayBuffer();
+    relayCache.set(key, { at: Date.now(), body });
+    return new Response(body, { status: 200, headers: {
+      "Content-Type": "application/x-protobuf",
+      "Cache-Control": "public, max-age=15", ...corsHeaders(request) } });
+  }
+  /* 豊橋鉄道: のってみりん＋埋め込みJSON＋車両詳細で行先解決 */
+  if (url.pathname === "/toyohashi/trains") {
+    const cached = relayCache.get("toyohashi:trains");
+    if (cached && Date.now() - cached.at < 30 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=30" });
+    const vehicles = [];
+    for (const [line, cd] of [["atsumi", 64], ["city", 65]]) {
+      const upstream = await fetch(
+        "https://bus-viewer.jp/toyotetsu/view/approachMap.html?lineMapCd=" +
+          cd + "&lang=0",
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok) continue;
+      const html = await upstream.text();
+      const items = [];
+      const re = /"stopNm":"([^"]*)"[^}]*?"passTime":"([^"]*)"[^}]*?"floor":"([^"]*)"[^}]*?"vehicleCorpCd":"([^"]*)","vehicleCd":"([^"]*)"/g;
+      let m;
+      while ((m = re.exec(html)))
+        items.push({ line, stopNm: m[1], passTime: m[2], floor: m[3],
+          vehicleCorpCd: m[4], vehicleCd: m[5], dest: "" });
+      await Promise.all(items.map(async (v) => {
+        try {
+          const detail = await fetch(
+            "https://bus-viewer.jp/toyotetsu/view/mapApproachVehicle.html" +
+              "?vehicleCorpCd=" + v.vehicleCorpCd +
+              "&vehicleCd=" + v.vehicleCd,
+            { headers: { "User-Agent": "Mozilla/5.0" } });
+          const text = await detail.text();
+          const dm = text.match(/(?:渥美線|市内線)(?:\s*\S+発)?\s*([^\s<]+?行き)/);
+          if (dm) v.dest = dm[1];
+        } catch (e) { /* 行先不明のまま */ }
+      }));
+      vehicles.push(...items);
+    }
+    const body = JSON.stringify({ vehicles });
+    relayCache.set("toyohashi:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, 200,
+      { "Cache-Control": "public, max-age=30" });
+  }
+  /* 愛知環状鉄道: 公式在線HTML表をパースしてJSON化。
+     4区画×14セル。駅スロットは公式イメージマップ座標から抽出。 */
+  if (url.pathname === "/aikan/trains") {
+    const cached = relayCache.get("aikan:trains");
+    if (cached && Date.now() - cached.at < 30 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=30" });
+    const upstream = await fetch(
+      "https://www.aikanrailway.co.jp/AikanJsp/ZaisenInfo3.jsp",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    const buf = await upstream.arrayBuffer();
+    const html = new TextDecoder("shift_jis").decode(buf);
+    /* 区画ごとの [セル位置, 駅index] */
+    const blocks = [
+      [[0, 0], [2, 1], [5, 2], [8, 3], [10, 4], [12, 5]],
+      [[1, 6], [3, 7], [4, 8], [7, 9], [9, 10], [12, 11]],
+      [[1, 12], [2, 13], [4, 14], [5, 15], [8, 16], [11, 17]],
+      [[0, 18], [3, 19], [6, 20], [9, 21], [13, 22]],
+    ];
+    const slotIdx = (block, cell) => {
+      const pts = blocks[block];
+      if (cell <= pts[0][0])
+        return pts[0][1] - (pts[0][0] - cell) * 0.5;
+      for (let i = 1; i < pts.length; i++) {
+        if (cell <= pts[i][0]) {
+          const [c0, s0] = pts[i - 1], [c1, s1] = pts[i];
+          return s0 + (s1 - s0) * (cell - c0) / (c1 - c0);
+        }
+      }
+      const last = pts[pts.length - 1];
+      return last[1] + (cell - last[0]) * 0.5;
+    };
+    const trains = [];
+    const rowRe = /<tr align="center" valign="middle">([\s\S]*?)<\/tr>/g;
+    let block = -1, rm;
+    while ((rm = rowRe.exec(html))) {
+      const row = rm[1];
+      if (row.includes("Rail_")) { block++; continue; }
+      /* 列車アイコン行（Rail行の直前が上り側、直後が下り側の2行構成） */
+      const cells = [...row.matchAll(/<td width="51"[^>]*>([\s\S]*?)<\/td>/g)];
+      cells.forEach((c, cell) => {
+        const im = c[1].match(
+          /Train(?:2000|JR)([RL])?\.gif"[^>]*alt="([0-9A-Za-z]+)\s*([^"]*)"/);
+        if (!im) return;
+        const delayM = im[3].match(/(\d+)\s*分/);
+        trains.push({ no: im[2], dir: im[1] || "R",
+          delay: delayM ? +delayM[1] : 0,
+          idx: slotIdx(Math.max(0, block + (trains._afterRail ? 0 : 0)), cell),
+          block, cell });
+      });
+    }
+    /* Rail行より前のアイコン行はその区画、後の行も同じ区画。
+       上の走査では block が Rail 行で進むため、Rail前の行は
+       block+1 区画として補正する。 */
+    const body = JSON.stringify({ trains: aikanFixBlocks(html, trains, slotIdx) });
+    relayCache.set("aikan:trains", { at: Date.now(), body });
+    return jsonResponse(request, body, 200,
+      { "Cache-Control": "public, max-age=30" });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+/* 愛環: 区画判定をやり直す（Rail_1..4 の前後行がその区画の列車行） */
+function aikanFixBlocks(html, trains, slotIdx) {
+  const events = [];
+  const rowRe = /<tr align="center" valign="middle">([\s\S]*?)<\/tr>/g;
+  let rm, order = 0;
+  while ((rm = rowRe.exec(html))) {
+    const row = rm[1];
+    if (/Rail_(\d)\.gif/.test(row))
+      events.push({ order: order++, rail: +row.match(/Rail_(\d)\.gif/)[1] - 1 });
+    else if (row.includes("Train2000") || row.includes("TrainJR"))
+      events.push({ order: order++, row });
+    else order++;
+  }
+  const out = [];
+  let currentBlock = 0;
+  for (const ev of events) {
+    if (ev.rail != null) { currentBlock = ev.rail; continue; }
+    /* Rail行の直前行は次の区画、直後行はその区画。
+       直前か直後かは次のイベントが Rail かで判定する */
+    const next = events[events.indexOf(ev) + 1];
+    const block = next && next.rail != null ? next.rail : currentBlock;
+    const cells = [...ev.row.matchAll(/<td width="51"[^>]*>([\s\S]*?)<\/td>/g)];
+    cells.forEach((c, cell) => {
+      const im = c[1].match(
+        /Train(?:2000|JR)([RL])?\.gif"[^>]*alt="([0-9A-Za-z]+)\s*([^"]*)"/);
+      if (!im) return;
+      const delayM = im[3].match(/(\d+)\s*分/);
+      out.push({ no: im[2], dir: im[1] || "R",
+        delay: delayM ? +delayM[1] : 0, idx: slotIdx(block, cell) });
+    });
+  }
+  return out;
+}
+
+/* ===== ログイン同期（SNS連携） =====
+   Google: クライアントが Google Identity Services のIDトークンを
+   Authorization: Bearer で送り、Worker が tokeninfo で検証する
+   （aud=env.GOOGLE_CLIENT_ID 必須）。
+   GitHub / Discord / LINE / X: Worker が OAuth 2.0 認可コードフロー
+   （X は PKCE 付き）を仲介する。
+     GET /sync/providers          有効なプロバイダ一覧
+     GET /sync/auth/<provider>    認可画面へリダイレクト
+     GET /sync/callback/<provider> コード交換→セッション発行→アプリへ戻る
+     DELETE /sync/session         セッション破棄（ログアウト）
+   セッショントークンは KV (JR_KV) に30日保存し、同期データは
+   sync:<provider>:<sub>（Google は従来通り sync:<sub>）キーに保存する。
+   各社のクライアントID/シークレットは Worker の環境変数・シークレット
+   （GITHUB_CLIENT_ID/SECRET 等）で設定し、未設定の社は無効。
+   発行手順は README「ログイン同期」参照。 */
+const SYNC_PROVIDERS = {
+  github: {
+    label: "GitHub", idEnv: "GITHUB_CLIENT_ID", secretEnv: "GITHUB_CLIENT_SECRET",
+    authorizeUrl: "https://github.com/login/oauth/authorize",
+    tokenUrl: "https://github.com/login/oauth/access_token",
+    userUrl: "https://api.github.com/user", scope: "read:user",
+    userHeaders: { Accept: "application/vnd.github+json", "User-Agent": "japan-transit-location" },
+    pick: (u) => ({ sub: String(u.id || ""), label: u.login || "" }),
+  },
+  discord: {
+    label: "Discord", idEnv: "DISCORD_CLIENT_ID", secretEnv: "DISCORD_CLIENT_SECRET",
+    authorizeUrl: "https://discord.com/oauth2/authorize",
+    tokenUrl: "https://discord.com/api/oauth2/token",
+    userUrl: "https://discord.com/api/users/@me", scope: "identify",
+    pick: (u) => ({ sub: String(u.id || ""), label: u.username || "" }),
+  },
+  line: {
+    label: "LINE", idEnv: "LINE_CLIENT_ID", secretEnv: "LINE_CLIENT_SECRET",
+    authorizeUrl: "https://access.line.me/oauth2/v2.1/authorize",
+    tokenUrl: "https://api.line.me/oauth2/v2.1/token",
+    userUrl: "https://api.line.me/v2/profile", scope: "profile openid",
+    pick: (u) => ({ sub: String(u.userId || ""), label: u.displayName || "" }),
+  },
+  x: {
+    label: "X", idEnv: "X_CLIENT_ID", secretEnv: "X_CLIENT_SECRET",
+    authorizeUrl: "https://twitter.com/i/oauth2/authorize",
+    tokenUrl: "https://api.twitter.com/2/oauth2/token",
+    userUrl: "https://api.twitter.com/2/users/me", scope: "tweet.read users.read",
+    pkce: true, basicAuthToken: true,
+    pick: (u) => ({ sub: String(u.data?.id || ""),
+      label: u.data?.username ? "@" + u.data.username : "" }),
+  },
+};
+function syncProviderEnabled(env, id) {
+  const c = SYNC_PROVIDERS[id];
+  return !!(c && env && env[c.idEnv] && env[c.secretEnv] && env.JR_KV);
+}
+function syncRandomHex(bytes = 32) {
+  const a = new Uint8Array(bytes); crypto.getRandomValues(a);
+  return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function syncPkceChallenge(verifier) {
+  const digest = await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(verifier));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function syncReturnUrlOk(u) {
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && url.hostname === "mamouna.net" ||
+      (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+  } catch { return false; }
+}
+async function handleSyncAuth(request, env, url, providerId) {
+  const c = SYNC_PROVIDERS[providerId];
+  if (!c || !syncProviderEnabled(env, providerId))
+    return jsonResponse(request, { error: "not configured" }, 501);
+  const returnUrl = url.searchParams.get("return") || "";
+  if (!syncReturnUrlOk(returnUrl))
+    return jsonResponse(request, { error: "bad return url" }, 400);
+  const state = syncRandomHex();
+  const record = { provider: providerId, returnUrl };
+  const params = new URLSearchParams({
+    client_id: env[c.idEnv], response_type: "code", scope: c.scope, state,
+    redirect_uri: url.origin + "/sync/callback/" + providerId,
+  });
+  if (c.pkce) {
+    record.verifier = syncRandomHex(48);
+    params.set("code_challenge", await syncPkceChallenge(record.verifier));
+    params.set("code_challenge_method", "S256");
+  }
+  await env.JR_KV.put("syncstate:" + state, JSON.stringify(record),
+    { expirationTtl: 600 });
+  return Response.redirect(c.authorizeUrl + "?" + params.toString(), 302);
+}
+async function handleSyncCallback(request, env, url, providerId) {
+  const c = SYNC_PROVIDERS[providerId];
+  if (!c || !syncProviderEnabled(env, providerId))
+    return jsonResponse(request, { error: "not configured" }, 501);
+  const code = url.searchParams.get("code") || "";
+  const state = url.searchParams.get("state") || "";
+  const raw = state ? await env.JR_KV.get("syncstate:" + state) : null;
+  if (!code || !raw) return jsonResponse(request, { error: "bad state" }, 400);
+  await env.JR_KV.delete("syncstate:" + state);
+  const record = JSON.parse(raw);
+  if (record.provider !== providerId || !syncReturnUrlOk(record.returnUrl))
+    return jsonResponse(request, { error: "bad state" }, 400);
+  const body = new URLSearchParams({
+    grant_type: "authorization_code", code,
+    redirect_uri: url.origin + "/sync/callback/" + providerId,
+    client_id: env[c.idEnv],
+  });
+  const headers = { "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json" };
+  if (c.basicAuthToken)
+    headers.Authorization = "Basic " + btoa(env[c.idEnv] + ":" + env[c.secretEnv]);
+  else body.set("client_secret", env[c.secretEnv]);
+  if (record.verifier) body.set("code_verifier", record.verifier);
+  const tr = await fetch(c.tokenUrl, { method: "POST", headers, body });
+  if (!tr.ok) return jsonResponse(request, { error: "token exchange failed" }, 502);
+  const tj = await tr.json().catch(() => null);
+  if (!tj?.access_token)
+    return jsonResponse(request, { error: "token exchange failed" }, 502);
+  const ur = await fetch(c.userUrl, { headers: {
+    Authorization: "Bearer " + tj.access_token, ...(c.userHeaders || {}) } });
+  if (!ur.ok) return jsonResponse(request, { error: "profile fetch failed" }, 502);
+  const { sub, label } = c.pick(await ur.json());
+  if (!sub) return jsonResponse(request, { error: "profile fetch failed" }, 502);
+  const session = syncRandomHex();
+  await env.JR_KV.put("syncsession:" + session,
+    JSON.stringify({ provider: providerId, sub, label }),
+    { expirationTtl: 60 * 60 * 24 * 30 });
+  const back = new URL(record.returnUrl);
+  back.hash = new URLSearchParams({ sync_token: session,
+    sync_provider: c.label, sync_label: label }).toString();
+  return Response.redirect(back.toString(), 302);
+}
+async function verifyGoogleToken(token, env) {
+  if (!env || !env.GOOGLE_CLIENT_ID) return { error: "not configured", status: 501 };
+  const r = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" +
+    encodeURIComponent(token));
+  if (!r.ok) return { error: "unauthorized", status: 401 };
+  const info = await r.json();
+  if (info.aud !== env.GOOGLE_CLIENT_ID || !info.sub ||
+      !/^(https:\/\/)?accounts\.google\.com$/.test(info.iss || "") ||
+      (+info.exp || 0) * 1000 < Date.now())
+    return { error: "unauthorized", status: 401 };
+  return { provider: "google", sub: info.sub, email: info.email || "" };
+}
+async function verifySyncAuth(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!token) return { error: "unauthorized", status: 401 };
+  if (env?.JR_KV) {
+    const raw = await env.JR_KV.get("syncsession:" + token);
+    if (raw) {
+      const s = JSON.parse(raw);
+      return { provider: s.provider, sub: s.sub, email: s.label || "" };
+    }
+  }
+  return verifyGoogleToken(token, env);
+}
+async function handleSync(request, env) {
+  const v = await verifySyncAuth(request, env);
+  if (v.error) return jsonResponse(request, { error: v.error }, v.status);
+  if (!env.JR_KV) return jsonResponse(request, { error: "kv unavailable" }, 501);
+  const key = v.provider === "google" ? "sync:" + v.sub
+    : "sync:" + v.provider + ":" + v.sub;
+  if (request.method === "GET") {
+    const raw = await env.JR_KV.get(key);
+    return jsonResponse(request, raw ? JSON.parse(raw)
+      : { data: null, updatedAt: 0, email: v.email });
+  }
+  if (request.method === "PUT") {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body.data !== "object" || body.data === null ||
+        JSON.stringify(body.data).length > 200000)
+      return jsonResponse(request, { error: "bad request" }, 400);
+    const updatedAt = +body.updatedAt || Date.now();
+    const raw = await env.JR_KV.get(key);
+    const cur = raw ? JSON.parse(raw) : null;
+    if (cur && cur.updatedAt > updatedAt)
+      return jsonResponse(request, { ok: false, updatedAt: cur.updatedAt });
+    await env.JR_KV.put(key, JSON.stringify(
+      { data: body.data, updatedAt, email: v.email }));
+    return jsonResponse(request, { ok: true, updatedAt });
+  }
+  return jsonResponse(request, { error: "not allowed" }, 404);
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+    if (url.pathname === "/sync") {
+      return handleSync(request, env);
+    }
+    if (url.pathname === "/sync/providers" && request.method === "GET") {
+      return jsonResponse(request, { providers: Object.keys(SYNC_PROVIDERS)
+        .filter((id) => syncProviderEnabled(env, id))
+        .map((id) => ({ id, label: SYNC_PROVIDERS[id].label })) });
+    }
+    if (url.pathname === "/sync/session" && request.method === "DELETE") {
+      const auth = request.headers.get("Authorization") || "";
+      const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (token && env?.JR_KV) await env.JR_KV.delete("syncsession:" + token);
+      return jsonResponse(request, { ok: true });
+    }
+    const syncAuthM = url.pathname.match(/^\/sync\/(auth|callback)\/([a-z]+)$/);
+    if (syncAuthM && request.method === "GET") {
+      return syncAuthM[1] === "auth"
+        ? handleSyncAuth(request, env, url, syncAuthM[2])
+        : handleSyncCallback(request, env, url, syncAuthM[2]);
+    }
+    if (request.method !== "GET") {
+      return jsonResponse(request, { error: "not allowed" }, 404);
+    }
+    try {
+      if (url.pathname.startsWith("/navitime/timetable/") ||
+          url.pathname === "/metro/timetable" ||
+          url.pathname.startsWith("/keisei/timetable/") ||
+          url.pathname === "/keikyu/timetable" ||
+          url.pathname.startsWith("/yokohama/timetable/") ||
+          url.pathname.startsWith("/srail/timetable/") ||
+          url.pathname === "/tobu/timetable" ||
+          url.pathname === "/jr/routes") {
+        return await handleTimetable(request, url);
+      }
+      if (url.pathname.startsWith("/keikyu/")) {
+        return await handleKeikyu(request, url);
+      }
+      if (url.pathname.startsWith("/tx/")) {
+        return await handleTx(request, url);
+      }
+      if (url.pathname.startsWith("/toei/")) {
+        return await handleToei(request, url);
+      }
+      if (url.pathname === "/metro/detail") {
+        const numbering = url.searchParams.get("numbering") || "";
+        const trainNo = url.searchParams.get("train_no") || "";
+        if (!/^[A-Za-z]{1,3}[0-9]{1,3}$/.test(numbering) ||
+            !/^[0-9A-Za-z]{1,12}$/.test(trainNo) ||
+            [...url.searchParams.keys()].some((k) => k !== "numbering" && k !== "train_no")) {
+          return jsonResponse(request, { error: "bad request" }, 400);
+        }
+        const upstream = await fetch(
+          "https://tokyometroapp.cld.navitime.jp/api/train/congestion?numbering=" +
+          encodeURIComponent(numbering) + "&train_no=" + encodeURIComponent(trainNo) + "&lang=ja");
+        const body = await upstream.text();
+        return jsonResponse(request, body, upstream.status,
+          { "Cache-Control": "public, max-age=30" });
+      }
+      if (url.pathname.startsWith("/tobu/")) {
+        return await handleTobu(request, url);
+      }
+      if (url.pathname.startsWith("/tokyu/")) {
+        return await handleTokyu(request, env, url);
+      }
+      if (url.pathname.startsWith("/jrwest/")) {
+        return await handleJrWest(request, url);
+      }
+      if (url.pathname.startsWith("/jrhokkaido/")) {
+        return await handleJrHokkaido(request, url);
+      }
+      if (url.pathname.startsWith("/keihan/")) {
+        return await handleKeihan(request, url);
+      }
+      if (url.pathname.startsWith("/meitetsu/")) {
+        return await handleMeitetsu(request, url);
+      }
+      if (url.pathname.startsWith("/kintetsu/")) {
+        return await handleKintetsu(request, url);
+      }
+      if (url.pathname.startsWith("/osakametro/")) {
+        return await handleOsakaMetro(request, env, url);
+      }
+      if (url.pathname.startsWith("/nishitetsu/")) {
+        return await handleNishitetsu(request, url);
+      }
+      if (url.pathname.startsWith("/jrcentral/")) {
+        return await handleJrCentral(request, url);
+      }
+      if (url.pathname.startsWith("/shinkansen/")) {
+        return await handleShinkansen(request, url);
+      }
+      if (url.pathname.startsWith("/jrshikoku/")) {
+        return await handleJrShikoku(request, url);
+      }
+      if (url.pathname.startsWith("/jrdoko/")) {
+        return await handleJrDoko(request, url);
+      }
+      if (url.pathname.startsWith("/hankyu/")) {
+        return await handleHankyu(request, env, url);
+      }
+      if (url.pathname.startsWith("/hanshin/")) {
+        return await handleHanshin(request, url);
+      }
+      if (url.pathname.startsWith("/nankai/")) {
+        return await handleNankai(request, url);
+      }
+      if (url.pathname.startsWith("/bus/")) {
+        return await handleBus(request, url);
+      }
+      if (url.pathname.startsWith("/enoden/") ||
+          url.pathname.startsWith("/igr/") ||
+          url.pathname.startsWith("/aoimori/") ||
+          url.pathname.startsWith("/irishikawa/") ||
+          url.pathname.startsWith("/hapiline/") ||
+          url.pathname.startsWith("/gtfsrt/") ||
+          url.pathname.startsWith("/toyohashi/") ||
+          url.pathname.startsWith("/aikan/")) {
+        return await handleExtraOperators(request, url);
+      }
+      if (url.pathname.startsWith("/probe/")) {
+        return await handleProbe(request, url);
+      }
+      if (url.pathname.startsWith("/jr/")) {
+        return await handleJr(request, env, url);
+      }
+      if (!ALLOWED.some((re) => re.test(url.pathname))) {
+        return jsonResponse(request, { error: "not allowed" }, 404);
+      }
+      if (url.pathname.startsWith("/romancecars")) {
+        return await handleRomance(request, url);
+      }
+      const key = await getKey();
+      const upstream = await fetch(API_ORIGIN + url.pathname + url.search, {
+        headers: { "x-api-key": key },
+      });
+      const body = await upstream.text();
+      return jsonResponse(request, body, upstream.status, { "Cache-Control": "public, max-age=15" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e && e.message || e) }, 502);
+    }
+  },
+};

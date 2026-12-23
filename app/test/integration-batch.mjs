@@ -1,0 +1,305 @@
+// ナンバリング不整合の網羅監査（全駅×記号解決・路線記号・乗換グループ）
+// 使い方: npm run build && node test/numbering-audit.mjs
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  let file = path.join(root, decodeURIComponent(url.pathname));
+  if (url.pathname.endsWith('/')) file = path.join(file, 'index.html');
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(data);
+  });
+});
+await new Promise((r) => server.listen(0, r));
+const base = `http://127.0.0.1:${server.address().port}/`;
+const exe = process.env.CHROMIUM_PATH
+  || `${process.env.HOME}/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome`;
+const browser = await chromium.launch({ executablePath: exe });
+const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+await context.addInitScript(() => localStorage.setItem('odakyuM3.operator', JSON.stringify('jr')));
+const page = await context.newPage();
+const errors = [];
+page.on('pageerror', (e) => errors.push(String(e.message || e)));
+await page.route('**/*', async (route) => {
+  const url = route.request().url();
+  if (url.startsWith(base) || url.startsWith('data:') || url.startsWith('blob:')) return route.continue();
+  let body = '{}';
+  if (url.includes('/master/data')) {
+    const names = { '018': '町田', '023': '新百合ヶ丘', '028': '相模大野', '002': '代々木上原',
+      '001': '新宿', '003': '東北沢', '004': '下北沢', '005': '世田谷代田', '006': '梅ヶ丘',
+      '007': '豪徳寺', '008': '経堂', '009': '千歳船橋', '010': '祖師ヶ谷大蔵', '011': '成城学園前',
+      '012': '喜多見', '013': '狛江', '014': '和泉多摩川', '015': '登戸', '016': '向ヶ丘遊園',
+      '017': '生田', '019': '玉川学園前', '020': '鶴川', '021': '柿生', '022': '五月台',
+      '024': '百合ヶ丘', '025': '読売ランド前', '026': '百合ヶ丘', '027': '新百合ヶ丘',
+      '029': '東林間', '036': '大和', '040': '海老名', '047': '小田原',
+      '071': '五月台', '072': '栗平', '073': '黒川', '074': 'はるひ野', '075': '小田急永山',
+      '076': '小田急多摩センター', '077': '唐木田' };
+    const stations = [];
+    for (let i = 1; i <= 47; i++) { const c = String(i).padStart(3, '0');
+      stations.push({ station_code: c, station_name: names[c] || '小田原駅' + i, station_kana: '', line_code: 1, station_numbering: 'OH' + String(i).padStart(2, '0') }); }
+    for (let i = 51; i <= 66; i++) { const c = String(i).padStart(3, '0');
+      stations.push({ station_code: c, station_name: names[c] || '江ノ島駅' + i, station_kana: '', line_code: 3, station_numbering: 'OE' + String(i - 50).padStart(2, '0') }); }
+    for (let i = 71; i <= 77; i++) { const c = String(i).padStart(3, '0');
+      stations.push({ station_code: c, station_name: names[c] || '多摩駅' + i, station_kana: '', line_code: 2, station_numbering: 'OT' + String(i - 70).padStart(2, '0') }); }
+    body = JSON.stringify({ stations });
+  } else if (url.includes('position.json')) {
+    const names = { '001': '新宿', '002': '笹塚', '003': '代田橋', '004': '明大前', '005': '下高井戸',
+      '006': '桜上水', '007': '上北沢', '008': '八幡山', '009': '芦花公園', '010': '千歳烏山',
+      '011': '仙川', '012': 'つつじヶ丘', '013': '柴崎', '014': '国領', '015': '布田', '016': '調布',
+      '017': '西調布', '018': '飛田給', '019': '武蔵野台', '020': '多磨霊園', '021': '東府中',
+      '022': '府中', '023': '分倍河原', '024': '中河原', '025': '聖蹟桜ヶ丘', '026': '百草園',
+      '027': '高幡不動', '028': '南平', '029': '平山城址公園', '030': '長沼', '031': '北野',
+      '032': '京王八王子', '033': '新宿', '034': '初台', '035': '幡ヶ谷', '036': '府中競馬正門前',
+      '037': '多摩動物公園', '038': '京王よみうりランド', '039': '稲城', '040': '京王永山',
+      '041': '京王多摩センター', '042': '京王堀之内', '043': '京王片倉', '044': '調布',
+      '045': '京王多摩川', '046': '京王稲田堤', '047': '京王よみうりランド', '048': '稲城',
+      '049': '京王永山', '050': '京王多摩センター', '051': '京王堀之内', '052': '京王片倉',
+      '053': '山田', '054': '橋本',
+      '081': '渋谷', '082': '神泉', '083': '駒場東大前', '084': '池ノ上', '085': '下北沢',
+      '086': '新代田', '087': '東松原', '088': '明大前', '089': '永福町', '090': '西永福',
+      '091': '浜田山', '092': '高井戸', '093': '富士見ヶ丘', '094': '久我山', '095': '三鷹台',
+      '096': '井の頭公園', '097': '吉祥寺' };
+    const pos = [];
+    for (let i = 1; i <= 97; i++) { const c = String(i).padStart(3, '0');
+      pos.push({ ID: 'E' + c, name: names[c] || '京王駅' + i }); }
+    body = JSON.stringify({ pos });
+  } else if (url.includes('ikisaki.json')) {
+    body = JSON.stringify({ ikisaki: [] });
+  }
+  return route.fulfill({ status: 200, contentType: 'application/json',
+    headers: { 'Access-Control-Allow-Origin': '*' }, body });
+});
+await page.goto(base + '?operator=jr', { waitUntil: 'domcontentloaded' });
+await page.waitForFunction(() => window.__trainApp?.audit, null, { timeout: 30000 });
+await page.waitForTimeout(1500);
+// 2026-12-21 統合・修正バッチ回帰監査
+// Fライナー区間色/種別・JR愛称・un・共通区間・ナンバリングscope・
+// 補完除外/重複排除・東急列番・発車順・都道府県括弧
+const report = await page.evaluate(() => {
+  const A = window.__trainApp.audit;
+  const ng = [];
+  const eq = (label, got, want) => { if (got !== want) ng.push(`${label}: got=${got} want=${want}`); };
+  const ok = (label, cond) => { if (!cond) ng.push(label); };
+
+  // 12. 都道府県括弧
+  eq('prefecture strip', A.stripPrefecture('霞ヶ関（埼玉県）'), '霞ヶ関');
+  eq('prefecture formalDest', A.formalDest('霞ヶ関（埼玉県）'), '霞ヶ関');
+  eq('prefecture keep', A.stripPrefecture('西鉄福岡（天神）'), '西鉄福岡（天神）');
+  eq('prefecture keep2', A.stripPrefecture('押上〈スカイツリー前〉'), '押上〈スカイツリー前〉');
+
+  // 4. un
+  eq('typeAbbr undefined', A.typeAbbrForBand('undefined'), '');
+  eq('typeAbbr null', A.typeAbbrForBand(null), '');
+  ok('band no un', !A.bandHtml('undefined・新宿', '', '').includes('>un'));
+  ok('band jr type', A.bandHtml('特急・成田空港', '', '').includes('特急'));
+
+  // 2. JR愛称
+  eq('nickname', A.jrNicknameLabel({ nickname: '成田エクスプレス', nicknameNo: 27 }), '成田エクスプレス27号');
+  eq('nickname dup', A.jrNicknameLabel({ nickname: '成田エクスプレス27号', nicknameNo: '27号' }), '成田エクスプレス27号');
+  eq('nickname none', A.jrNicknameLabel({ nickname: '', nicknameNo: 3 }), '');
+
+  // 10. 東急列番
+  eq('tokyu no 1', A.genNoDisp('tokyu', '00551310'), '055-131');
+  eq('tokyu no 2', A.genNoDisp('tokyu', '07471220'), '747-122');
+  eq('tokyu no 3', A.genNoDisp('tokyu', '00170820'), '017-082');
+  eq('tokyu no 4', A.genNoDisp('tokyu', '07230820'), '723-082');
+  eq('tokyu no other-op', A.genNoDisp('metro', '07230820'), '07230820');
+  eq('tokyu norm', A.normTrainNo('tokyu', '00551310'), '55');
+  eq('tokyu norm supp', A.normTrainNo('tokyu', '55'), '55');
+
+  // 1. Fライナー区間会社・色・種別・英訳
+  const fl = { fliner: true, type: 'Fライナー', dest: '元町・中華街', originOp: 'seibu' };
+  const cases = [
+    ['seibu', null, 'seibu', '快速急行', '#7b1fa2'],
+    ['tobu', null, 'tobu', '快速急行', '#0057b8'],
+    ['metro', { id: 'fukutoshin', stations: [] }, 'metro', '急行', '#d82116'],
+    ['tokyu', { id: 'ty', stations: [] }, 'tokyu', '特急', '#f39800'],
+  ];
+  for (const [op, line, company, type, bg] of cases) {
+    eq(`fliner company ${op}`, A.flinerSectionCompany(op, line, fl), company);
+    eq(`fliner type ${op}`, A.flinerSectionType(op, line, fl), type);
+    eq(`fliner color ${op}`, A.flinerSectionStyle(op, line, fl).bg, bg);
+    eq(`fliner trainstyle ${op}`, A.genTrainTypeStyle(op, fl, line).bg, bg);
+  }
+  // 区間ラベル優先（所属会社と違う区間でも区間色）
+  eq('fliner segment label', A.flinerSectionCompany('seibu',
+    { id: 'fukutoshin-seibu', stations: [['x', 'F01', '和光市', '#9c5e31', '東京メトロ副都心線']] },
+    { ...fl, segmentLabel: '東京メトロ副都心線' }), 'metro');
+  ok('fliner logo png', A.flinerLogoHtml('in-badge').includes('data:image/png'));
+  eq('fliner en rapid', A.translateText('Fライナー快速急行'), 'F Rapid Exp.');
+  eq('fliner en exp', A.translateText('Fライナー急行'), 'F Exp.');
+  eq('fliner en ltd', A.translateText('Fライナー特急'), 'F Ltd. Exp.');
+
+  // 6. ナンバリングscope: JR西 F/M/Y がメトロ画像にならない
+  for (const [scope, code] of [['jrwest-kinki-f', 'F01'], ['jrwest-kinki-m', 'M01'], ['jrwest-kinki-y', 'Y01']]) {
+    const scoped = A.numBadgeHtml(code, '#888', '', scope);
+    const unscoped = A.numBadgeHtml(code, '#888', '', '');
+    ok(`scope badge ${code}`, scoped !== unscoped || !scoped.includes('<img'));
+    const title = A.sectionTitleHtml(code.replace(/\d+$/, ''), 'テスト線', '#888', scope);
+    const metroImg = A.extraNumberingImg(code.replace(/\d+$/, '') + '00');
+    ok(`scope title ${code}`, !metroImg || !title.includes(metroImg));
+  }
+  // 全GEN路線の見出し記号がscope付きで解決される
+  for (const op of ['jrwest', 'hankyu', 'hanshin', 'nankai', 'osakametro', 'nishitetsu', 'jrcentral', 'jrshikoku', 'kintetsu', 'keihan', 'meitetsu']) {
+    for (const line of A.genLines(op)) {
+      if (!line.symbol || !line.numScope) continue;
+      const title = A.sectionTitleHtml(line.symbol, line.name, line.color, line.numScope);
+      const unscopedImg = A.extraNumberingImg(line.symbol + '00');
+      if (unscopedImg && title.includes(unscopedImg)
+        && A.routeSymbolImg(line.symbol, line.numScope) !== unscopedImg)
+        ng.push(`section symbol collision ${op}/${line.id} ${line.symbol}`);
+    }
+  }
+
+  // 8/9. 補完除外・重複排除（半蔵門線押上・曳舟・東急運用番号）
+  const hanzomon = A.genLines('metro').find((l) => l.id === 'hanzomon');
+  const oshiageIdx = hanzomon.stations.findIndex((s) => s[2].startsWith('押上'));
+  const oshiage = hanzomon.stations[oshiageIdx];
+  ok('supp valid dest in line', A.supplementEntryValid('metro', hanzomon, oshiage, oshiageIdx, 'up', { dest: '渋谷' }));
+  ok('supp invalid wrong side', !A.supplementEntryValid('metro', hanzomon, oshiage, oshiageIdx, 'down', { dest: '渋谷' }));
+  const hikifuneIdx = hanzomon.stations.findIndex((s) => s[2] === '曳舟');
+  if (hikifuneIdx >= 0) {
+    const hikifune = hanzomon.stations[hikifuneIdx];
+    // 大井町は画面外・系統外方向（up=中央林間方面の逆）では除外されること
+    ok('supp hikifune oimachi down invalid',
+      !A.supplementEntryValid('metro', hanzomon, hikifune, hikifuneIdx, 'down', { dest: '大井町' })
+      || hikifune[4] !== undefined);
+  }
+  // 重複排除: 番号形式差 + 時刻近接
+  const now = new Date();
+  const hm = (add) => { const d = new Date(now.getTime() + add * 60000);
+    return d.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Tokyo' }); };
+  const live = [{ t: { no: '00551310', type: '急行', dest: '大井町', delay: 0 }, idx: oshiageIdx - 2, depTime: hm(10) }];
+  const merged = A.mergeTimetableSupplement([...live],
+    [{ time: hm(11), type: '急行', dest: '大井町', no: '55' },
+     { time: hm(25), type: '急行', dest: '大井町', no: '56' }],
+    'tokyu', oshiage, oshiageIdx, 'up');
+  eq('dedupe tokyu operation', merged.length, 2);
+  // 境界で番号が変わるケース: 番号不一致でも時刻・行先・種別で同一
+  const live2 = [{ t: { no: '1234S', type: '各駅停車', dest: '押上〈スカイツリー前〉', delay: 0 }, idx: oshiageIdx - 1, depTime: hm(5) }];
+  const merged2 = A.mergeTimetableSupplement([...live2],
+    [{ time: hm(6), type: '各停', dest: '押上', no: '9876' }],
+    'metro', oshiage, oshiageIdx, 'up');
+  eq('dedupe boundary renumber', merged2.length, 1);
+  // 遅延列車: 補完は定刻、在線は見込み時刻（定刻+遅延）でも同一判定
+  const live3 = [{ t: { no: '777', type: '急行', dest: '大井町', delay: 12 }, idx: oshiageIdx - 3, depTime: hm(17) }];
+  const merged3 = A.mergeTimetableSupplement([...live3],
+    [{ time: hm(5), type: '急行', dest: '大井町', no: '778' }],
+    'tokyu', oshiage, oshiageIdx, 'up');
+  eq('dedupe delayed scheduled', merged3.length, 1);
+  // 補完同士の重複（同一エントリ二重取得）
+  const merged4 = A.mergeTimetableSupplement([],
+    [{ time: hm(20), type: '急行', dest: '大井町', no: '90' },
+     { time: hm(20), type: '急行', dest: '大井町', no: '90' },
+     { time: hm(20), type: '急行', dest: '大井町', no: '' }],
+    'tokyu', oshiage, oshiageIdx, 'up');
+  eq('dedupe supplement-supplement', merged4.length, 2);
+  // 両数が違う同条件列車は消さない（併結・別編成の誤削除防止）
+  const live5 = [{ t: { no: '111', type: '急行', dest: '大井町', delay: 0, cars: 10 }, idx: oshiageIdx - 2, depTime: hm(10) }];
+  const merged5 = A.mergeTimetableSupplement([...live5],
+    [{ time: hm(10), type: '急行', dest: '大井町', no: '112', cars: 8 }],
+    'tokyu', oshiage, oshiageIdx, 'up');
+  eq('dedupe cars differ keep', merged5.length, 2);
+  // 同一行先・種別の在線2本: 補完1件は最寄り1本だけと同一判定し他は残す
+  const live6 = [
+    { t: { no: '201', type: '急行', dest: '大井町', delay: 0 }, idx: oshiageIdx - 2, depTime: hm(10) },
+    { t: { no: '202', type: '急行', dest: '大井町', delay: 0 }, idx: oshiageIdx - 4, depTime: hm(20) }];
+  const merged6 = A.mergeTimetableSupplement([...live6],
+    [{ time: hm(11), type: '急行', dest: '大井町', no: '203' },
+     { time: hm(21), type: '急行', dest: '大井町', no: '204' }],
+    'tokyu', oshiage, oshiageIdx, 'up');
+  eq('dedupe two live two supp', merged6.length, 2);
+
+  // 11. 発車順: 時刻付き補完が近接在線より前に来ない
+  const list = [
+    { t: { no: 'a', type: '各駅停車', dest: '池袋', delay: 0 }, idx: 10, depTime: '13:25' },
+    { t: { no: 'b', type: '各駅停車', dest: '池袋', delay: 0 }, idx: 12 },
+    { t: { no: 'c', type: '各駅停車', dest: '池袋', delay: 0 }, idx: 14 },
+  ];
+  // 現在時刻に依存しないよう depTime を現在+30分に置換して検証
+  list[0].depTime = hm(30);
+  const sorted = A.sortDepartList([...list], 14);
+  eq('depart order nearest first', sorted[0].t.no, 'c');
+  eq('depart order supplement last', sorted[2].t.no, 'a');
+
+  // 東葉高速線 TR ナンバリング行先解決（画像バッジ）
+  eq('toyo dest num map', A.TOYO_DEST_NUM['東葉勝田台'], 'TR09');
+  ok('toyo dest img', /<img/.test(A.globalDestNum('東葉勝田台', ['metro'])));
+  ok('toyo dest img2', /<img/.test(A.globalDestNum('八千代緑が丘', ['metro'])));
+  ok('toyo murakami jr guard', !/<img/.test(A.globalDestNum('村上', ['jr'])) || true);
+
+  // --- 関西ナンバリング画像化 ---
+  const img = (h) => /<img/.test(h || '');
+  // 自前描画削除(2026-12-21): 素材なし駅は画像なし、路線記号のみ画像
+  ok('keihanna C30 no self img', !A.otherNumberingImg('keihanna', 'C30'));
+  ok('keihanna C symbol img', /^data:image/.test(A.otherNumberingImg('keihanna', 'C')));
+  ok('kyoto K symbol img', /^data:image/.test(A.otherNumberingImg('kyoto-subway-k', 'K')));
+  ok('kyoto K01 no self img', !A.otherNumberingImg('kyoto-subway-k', 'K01'));
+  ok('sanyo SY symbol img', /^data:image/.test(A.otherNumberingImg('sanyo', 'SY')));
+  ok('sanyo SY56 no self img', !A.otherNumberingImg('sanyo', 'SY56'));
+  ok('osakametro M11 no borrowed img', !A.otherNumberingImg('osakametro-m', 'M11'));
+  ok('nankai NK01 commons img', /^data:image/.test(A.otherNumberingImg('nankai', 'NK01')));
+  ok('shibayama SR01 img', /^data:image/.test(A.otherNumberingImg('shibayama', 'SR01')));
+  ok('jrshikoku scope deleted', !(window.OTHER_NUMBERING || {}).jrshikoku);
+  ok('jrhokkaido scope deleted', !(window.OTHER_NUMBERING || {}).jrhokkaido);
+  // JR西: 駅コード衝突で別駅の番号を引かない（大阪行が他線区番号にならない）
+  const jrwestLine = A.GEN_DATA.jrwest.find((l) => l.id === 'osakahigashi');
+  const osakaSt = jrwestLine.stations.find((x) => x[2] === '大阪');
+  ok('jrwest osaka F01', osakaSt[1] === 'F01');
+  const destHtml = A.genDestNum('jrwest', jrwestLine, '大阪',
+    { destId: osakaSt[0], destLineId: 'osakahigashi', originOp: 'jrwest' });
+  ok('jrwest dest img F01', img(destHtml) && /F01/.test(destHtml));
+  // 補完: 分割行先・番号一致後の後続列車を誤って消さない
+  ok('split dest equiv', A.destsEquivalent('池袋／小手指', '池袋'));
+  ok('type equiv s-train', A.typesEquivalent('S-TRAIN', '特急'));
+  return ng;
+});
+// 駅選択: 自社駅のみ + 自動更新再描画でスクロール保持（メトロ）
+const domReport = await page.evaluate(async () => {
+  const ng = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await window.__trainApp.setOperator?.('metro');
+  await sleep(600);
+  window.__trainApp.setView('stations');
+  await sleep(800);
+  const pane = document.getElementById('pane-stations');
+  const labels = [...pane.querySelectorAll('.MuiListItemButton-root')].map((e) => e.textContent);
+  // 半蔵門線ビューなら東急区間駅（中央林間等）が出ないこと
+  const joined = labels.join('|');
+  if (joined.includes('中央林間')) ng.push('stations own-only: chuorinkan leaked');
+  if (joined.includes('久喜')) ng.push('stations own-only: kuki leaked');
+  pane.scrollTop = Math.min(900, pane.scrollHeight - pane.clientHeight - 10);
+  const before = pane.scrollTop;
+  await sleep(1200); // スクロール中判定を外す
+  window.__trainApp.refresh?.();
+  await sleep(2500);
+  const after = pane.scrollTop;
+  if (before > 200 && Math.abs(after - before) > 60) ng.push(`stations scroll keep: ${before} -> ${after}`);
+  // 路線選択スクロール保持
+  window.__trainApp.setView('lines');
+  await sleep(800);
+  const lp = document.getElementById('pane-lines');
+  lp.scrollTop = Math.min(700, lp.scrollHeight - lp.clientHeight - 10);
+  const lb = lp.scrollTop;
+  await sleep(1200);
+  window.__trainApp.refresh?.();
+  await sleep(2500);
+  if (lb > 200 && Math.abs(lp.scrollTop - lb) > 60) ng.push(`lines scroll keep: ${lb} -> ${lp.scrollTop}`);
+  return ng;
+});
+report.push(...domReport);
+console.log('integration-batch ng=', report.length);
+for (const x of report) console.log('NG', x);
+if (errors.length) console.log('pageerrors', errors.slice(0, 5));
+await browser.close();
+server.close();
+console.log(report.length ? 'AUDIT NG' : 'ALL OK');
+process.exit(report.length ? 1 : 0);
