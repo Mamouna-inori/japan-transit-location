@@ -9807,7 +9807,7 @@ async function renderGenDepart(op,keepScroll=true){
     subHtml:(t.no?`<span class="train-no">列車番号 ${esc(genNoDisp(trainOriginOp(t,op),t.no))}</span>`:"")
      +(platform||t.platform?`<span>${esc(platform||t.platform)}番線</span>`:"")
      +(t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""),
-    metaHtml:`<span>${t.cars?t.cars+"両":""}</span>${peopleHtml(crowdLevelOf(t))}${greenCarMetaHtml(t)}`,
+    metaHtml:`<span>${t.cars?t.cars+"両":""}</span>${t.vehicleLabel?`<span>${esc(t.vehicleLabel)}</span>`:""}${peopleHtml(crowdLevelOf(t))}${greenCarMetaHtml(t)}`,
     posHtml:t._supplement?"":posLineHtml(describePos(line.stations.map(s=>s[2]),idx,stIdx,t.up)),
     guideHtml:guideHtml([finalKeys.has(t.key)?"最終列車です。":"",
      nextStop?nextStopGuide(nextStop):"",guide||"",
@@ -10046,7 +10046,7 @@ function renderGenLocation(op,keepScroll=true){
      type:genDisplayType(op,line,x.t),
      typeHtml:isFLinerTrain(x.t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,x.t)):"",
      dest:formalDest(x.t.dest||""),
-     sub:`${x.t.cars?x.t.cars+"両 ":""}${genNoDisp(trainOriginOp(x.t,op),x.t.no)}`,delay:x.t.delay||0};});
+     sub:`${x.t.cars?x.t.cars+"両 ":""}${x.t.vehicleLabel?x.t.vehicleLabel+" ":""}${genNoDisp(trainOriginOp(x.t,op),x.t.no)}`,delay:x.t.delay||0};});
    attr=`data-stack="${key}"`;}
   return `<button class="train-card ${t.up?"up":"down"}" ${attr}
    style="${typeStyleCss(style)};top:${y}px;z-index:3">
@@ -10207,6 +10207,7 @@ async function showGenTrainSheet(op,t){
    dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
    destSuffix:!!(t.dest&&!/方面$/.test(t.dest)),delay:t.delay||0,
    metaHtml:`${t.platform?`<span>${esc(t.platform)}番線</span>`:""}
+    ${t.vehicleDetail?`<span>${esc(t.vehicleDetail)}</span>`:""}
     ${(!hasTimetable||!posInPattern)&&posText?`<span>${esc(posText)}</span>`:""}${noteText?`<span>${esc(noteText)}</span>`:""}`})}
   ${crowdCardHtml(crowdLevelOf(t),crowdNoteOf(t),t)}
   <div class="dialog-body" id="sheetBody" style="padding:0">${body}</div>
