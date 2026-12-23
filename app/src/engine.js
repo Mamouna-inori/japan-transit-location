@@ -1192,9 +1192,20 @@ function crowdNoteOf(t){
  if(t.raw&&t.raw.crowdNote)return t.raw.crowdNote;
  if(t.congRate!=null)return `混雑率 ${t.congRate}%`;
  return "";}
-function crowdCardHtml(level,note){
- if(!level)return"";
- return muiHtml("crowd",{level,word:crowdWord(level),note:note||"",peopleHtml:peopleHtml(level)});}
+/* 詳細シートの混雑情報は1つの枠にまとめる。グリーン車混雑が取れる列車は
+   同じ枠の中で「普通車」「グリーン車」の2行で区別して表示する。 */
+function crowdCardHtml(level,note,t){
+ const g=t?greenCarOf(t):null;
+ if(!g){
+  if(!level)return"";
+  return muiHtml("crowd",{level,word:crowdWord(level),note:note||"",peopleHtml:peopleHtml(level)});}
+ const rows=[];
+ if(level)rows.push({label:"普通車",word:crowdWord(level),note:note||"",
+  peopleHtml:peopleHtml(level)});
+ const gLevel=Math.min(5,Math.max(1,g.class+1));
+ rows.push({label:"グリーン車",logo:GREEN_CAR_LOGO,word:crowdWord(gLevel),
+  note:g.rate!=null?`混雑率 ${g.rate}%`:"",peopleHtml:peopleHtml(gLevel)});
+ return muiHtml("crowd",{rows});}
 /* グリーン車混雑（JR公式 greenCarCongestionRate。hasGreenCars の列車のみ。
    取得できない場合は推測表示しない） */
 function greenCarOf(t){
@@ -1205,10 +1216,6 @@ function greenCarMetaHtml(t){
  const g=greenCarOf(t);if(!g)return"";
  const level=Math.min(5,Math.max(1,g.class+1));
  return `<span class="green-car-meta" title="グリーン車混雑率 ${g.rate!=null?g.rate+"%":""}"><img src="${GREEN_CAR_LOGO}" alt="グリーン車" style="width:16px;height:16px;vertical-align:-3px">${peopleHtml(level)}</span>`;}
-function greenCarCardHtml(t){
- const g=greenCarOf(t);if(!g)return"";
- const level=Math.min(5,Math.max(1,g.class+1));
- return `<div class="notice" style="padding:8px 20px;display:flex;align-items:center;gap:8px"><img src="${GREEN_CAR_LOGO}" alt="グリーン車" style="width:22px;height:22px"><span style="white-space:nowrap">グリーン車</span>${peopleHtml(level)}<span>${crowdWord(level)}${g.rate!=null?`（混雑率 ${g.rate}%）`:""}</span></div>`;}
 /* ===== 列車詳細シート（デザイン仕様） =====
    路線名の帯／種別バッジ＋列車名・列車番号・始発／両数バッジ／
    行先ナンバリング＋行先／枠付き停車駅一覧（時刻・停車駅見出し）。
@@ -2302,19 +2309,17 @@ function renderOdakyuLocation(keepScroll=true){
   const dots=[1,3,2,5,7,8,9].filter(t=>stoppings.some(x=>x.station_code===s.station_code&&x.train_type===t))
    .map(t=>`<i style="--c:${TYPE_COLORS[t]}" title="${TYPES[t].name}"></i>`).join("");
   const transfer=TRANSFER[s.station_code]?`<div class="kana" style="font-size:11px;color:var(--md-on-surface-variant)">${esc(TRANSFER[s.station_code].join("・"))}</div>`:"";
-  let branch="";
+  let branch="";const extraByDir={down:[],up:[]};
   if(s.station_code==="023"){
-   branch=lineNumber===2
-    ?`<div class="branch-curve to-right"></div><button class="branch-pill right" data-branch="1">小田原線方面</button>`
-    :`<div class="branch-curve to-left"></div><button class="branch-pill left" data-branch="0">多摩線方面</button>`;}
+   if(lineNumber===2)extraByDir.down.push(`<button class="branch-pill right" data-branch="1">小田原線方面</button>`);
+   else branch=`<div class="branch-curve to-left"></div><button class="branch-pill left" data-branch="0">多摩線方面</button>`;}
   if(s.station_code==="028"){
-   branch=lineNumber===3
-    ?`<div class="branch-curve to-left"></div><button class="branch-pill left" data-branch="1">小田原線方面</button>`
-    :`<div class="branch-curve to-right"></div><button class="branch-pill right" data-branch="2">江ノ島線方面</button>`;}
+   if(lineNumber===3)branch=`<div class="branch-curve to-left"></div><button class="branch-pill left" data-branch="1">小田原線方面</button>`;
+   else extraByDir.down.push(`<button class="branch-pill right" data-branch="2">江ノ島線方面</button>`);}
   return `<div class="st-row ${i%2?"alt":""} ${s.station_code===sel.station?"current":""}" data-station="${s.station_code}">
    <div class="band up ${blockBand(s.station_code,lineNumber,"up")}"></div>
    <div class="band down ${blockBand(s.station_code,lineNumber,"down")}"></div>
-   ${branch}${throughPillsHtml("odakyu",["tama","odawara","enoshima"][lineTab],s.station_name)}
+   ${branch}${throughPillsHtml("odakyu",["tama","odawara","enoshima"][lineTab],s.station_name,extraByDir)}
    <button class="st-label" data-pick="${s.station_code}">
     <span class="nm">${esc(s.station_name)}</span><br>
     ${odakyuNumHtml(s)}
@@ -2954,8 +2959,11 @@ function branchDir(op,line,station,toOp,toLine,toStation,label){
 function branchStackHtml(pillsByDir){
  let html="";
  for(const dir of["down","up"]){
-  const pills=pillsByDir[dir];
-  if(!pills||!pills.length)continue;
+  /* 同じ表示名のピルが複数系統分重なって出ないよう先頭だけ残す */
+  const seen=new Set(),pills=(pillsByDir[dir]||[]).filter(h=>{
+   const text=(h.match(/>([^<]*)</)||[])[1]||h;
+   if(seen.has(text))return false;seen.add(text);return true;});
+  if(!pills.length)continue;
   const up=dir==="up"?" up":"";
   html+=`<span class="branch-curve to-right${up}"></span><span class="branch-stack${up}">${pills.join("")}</span>`;}
  return html;}
@@ -2997,16 +3005,18 @@ function shortBranchLabel(label,withDir){
  else if(core==="東海道線・上野東京ライン・宇都宮線")core="東海道・宇都宮線";
  else if(core.includes("中央・総武"))core="中央・総武各停";
  else core=core.split("・")[0];
- const stripCompany=t=>t.replace(/^(JR東日本|JR西日本|JR東海|JR北海道|JR四国|JR九州|JR|東京メトロ|都営|東急|小田急|相鉄|東武|西武|京成|京急|阪急|阪神|近鉄|南海|名鉄|京阪)/,"");
- core=stripCompany(core).replace(/各駅停車$/,"各停");
+ /* 会社名除去で「相鉄線直通」→「線直通」のように路線名が壊れる場合は除去しない */
+ const stripCompany=t=>{const u=t.trim().replace(/^(JR東日本|JR西日本|JR東海|JR北海道|JR四国|JR九州|JR|東京メトロ|都営|東急|小田急|相鉄|東武|西武|京成|京急|阪急|阪神|近鉄|南海|名鉄|京阪)/,"");
+  return(!u||u.startsWith("線"))?t.trim():u;};
+ core=stripCompany(core).replace(/各駅停車$/,"各停").replace(/直通$/,"");
  dir=stripCompany(dir);
  if(withDir&&dir&&dir!==core)return core+"・"+dir+"方面";
  return core+"方面";}
-function throughPillsHtml(op,line,station){
+function throughPillsHtml(op,line,station,extraByDir){
  /* メトロ千代田・東西は直通区間を同一画面に接続済みのため境界ピルは出さない。
     ただし千代田線画面では、多摩線・江ノ島線への分岐と、同一画面に含まれない
     北綾瀬支線への分岐ピルを出す。 */
- if(op==="metro"&&line==="tozai")return"";
+ if(op==="metro"&&line==="tozai")return extraByDir?branchStackHtml(extraByDir):"";
  let links=throughLinksFor(op,line,station);
  if(op==="metro"&&line==="chiyoda")
   links=links.filter(e=>
@@ -3022,8 +3032,8 @@ function throughPillsHtml(op,line,station){
   links=links.filter(e=>!(e.toOp===op&&String(e.toLine)===String(line))
    &&!partners.some(pt=>pt.op===e.toOp&&(pt.lines||[]).map(String).includes(String(e.toLine))));
  }catch(_){}
- if(!links.length)return"";
- const byDir={down:[],up:[]};
+ const byDir={down:[...(extraByDir?.down||[])],up:[...(extraByDir?.up||[])]};
+ if(!links.length)return branchStackHtml(byDir);
  const shorts=links.map(e=>shortBranchLabel(e.label,false));
  for(const [i,e] of links.entries()){
   const dup=shorts.filter(x=>x===shorts[i]).length>1;
@@ -4484,11 +4494,11 @@ function renderKeioLocation(keepScroll=true){
   const s=keioStation(code);
   const pillList=(branchPills[code]||[]).filter(([id])=>id!==keioLine);
   const pillUp=pillList.length&&pillList.every(([id])=>id==="keio"||id==="shinjuku");
-  const pills=pillList
-   .map(([id,label])=>`<button class="branch-pill right${pillUp?" up":""}" data-kbranch="${id}">${label}</button>`).join("");
-  const curve=pills?`<div class="branch-curve to-right${pillUp?" up":""}"></div>`:"";
+  const extraByDir={down:[],up:[]};
+  for(const[id,label]of pillList)
+   extraByDir[pillUp?"up":"down"].push(`<button class="branch-pill right" data-kbranch="${id}">${label}</button>`);
   return `<div class="st-row ${i%2?"alt":""} ${code===selK.station?"current":""}" data-kstation="${code}">
-   ${curve}${pills}${throughPillsHtml("keio",keioLine,s?.name||"")}
+   ${throughPillsHtml("keio",keioLine,s?.name||"",extraByDir)}
    <button class="st-label" data-kpick="${code}">
     <span class="nm">${esc(s?.name||code)}</span><br>
     ${keioNumberingImg(code)?`<img class="num-img" src="${keioNumberingImg(code)}" alt="">`
@@ -5349,7 +5359,6 @@ function jrBranchPills(scr){
    :"down";
   const byDir=out[idx]=out[idx]||{down:[],up:[]};
   byDir[dir].push(pill);}
- for(const i of Object.keys(out))out[i]=branchStackHtml(out[i]);
  return out;}
 function jrParallelLines(scr,loop){
  // 画面定義のlineL/lineR（並走系統線）を区間ごとに描く
@@ -5388,7 +5397,7 @@ function renderJrLocation(keepScroll=true){
    <button class="st-label" data-jpick="${s[2]}">
     <span class="nm">${esc(s[1])}</span><br>
     ${jrStationNumHtml(s,scr)}
-   </button><span class="st-dot" style="border-color:${color}"></span>${copy===0?(branchMap[i]||"")+throughPillsHtml("jr",selJ.screen,s[1]):""}</div>`;};
+   </button><span class="st-dot" style="border-color:${color}"></span>${copy===0?throughPillsHtml("jr",selJ.screen,s[1],branchMap[i]):""}</div>`;};
  const rows=loop
   ?[-1,0,1].map(copy=>scr.stations.map((s,i)=>rowHtml(s,i,copy)).join("")).join("")
   :scr.stations.map((s,i)=>rowHtml(s,i,0)).join("");
@@ -5625,8 +5634,7 @@ function showJrTrainSheet(t){
    destNumHtml:t.sotetsu?destNumSotetsu(t.dest,t):destNumJr(t.dest,scr,t.lineColor,t),
    dest:t.dest,destSuffix:!/方面$/.test(t.dest),delay:t.delay||0,
    metaHtml:`${t.preDepart?`<span>発車前（夜間停泊・初電）</span>`:""}`})}
-  ${t.congClass!=null?crowdCardHtml(Math.min(5,Math.max(1,t.congClass+1)),t.congRate!=null?`混雑率 ${t.congRate}%`:""):""}
-  ${greenCarCardHtml(t)}
+  ${crowdCardHtml(t.congClass!=null?Math.min(5,Math.max(1,t.congClass+1)):0,t.congRate!=null?`混雑率 ${t.congRate}%`:"",t)}
   <div class="dialog-body" id="sheetBody" style="padding:0">${bodyHtml}</div>
   <div class="dialog-actions"><button class="btn-text" onclick="closeSheet()">閉じる</button></div>`);
  scrollSheetToNext();}
@@ -10168,8 +10176,7 @@ async function showGenTrainSheet(op,t){
    destSuffix:!!(t.dest&&!/方面$/.test(t.dest)),delay:t.delay||0,
    metaHtml:`${t.platform?`<span>${esc(t.platform)}番線</span>`:""}
     ${(!hasTimetable||!posInPattern)&&posText?`<span>${esc(posText)}</span>`:""}${noteText?`<span>${esc(noteText)}</span>`:""}`})}
-  ${crowdCardHtml(crowdLevelOf(t),crowdNoteOf(t))}
-  ${greenCarCardHtml(t)}
+  ${crowdCardHtml(crowdLevelOf(t),crowdNoteOf(t),t)}
   <div class="dialog-body" id="sheetBody" style="padding:0">${body}</div>
   <div class="dialog-actions"><button class="btn-text" onclick="closeSheet()">閉じる</button></div>`);
  scrollSheetToNext();}

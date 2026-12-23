@@ -270,7 +270,40 @@ export function StackList({ items, onPick }) {
   );
 }
 
-export function CrowdCard({ level, word, note, peopleHtml }) {
+export function CrowdCard({ level, word, note, peopleHtml, rows }) {
+  const title = (
+    <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.secondary', whiteSpace: 'nowrap', alignSelf: 'flex-start' }}>
+      混雑情報
+    </Typography>
+  );
+  if (rows && rows.length) {
+    // 普通車／グリーン車を同じ枠の中で区別して表示する
+    return (
+      <Card variant="outlined" className="crowd-card"
+        sx={{
+          display: 'flex', flexDirection: 'column', gap: 0.75,
+          mx: 2, mt: 0, mb: 0, px: 2, py: 1.5,
+          bgcolor: 'background.paper',
+        }}>
+        {title}
+        {rows.map((r) => (
+          <Box key={r.label} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 100 }}>
+              {r.logo && <img src={r.logo} alt="" style={{ width: 20, height: 20 }} />}
+              <Typography sx={{ fontSize: 15, fontWeight: 700, whiteSpace: 'nowrap' }}>{r.label}</Typography>
+            </Box>
+            <span dangerouslySetInnerHTML={{ __html: r.peopleHtml || '' }} />
+            <Typography sx={{ fontSize: 15, fontWeight: 700, lineHeight: 1.5, whiteSpace: 'nowrap' }}>{r.word}</Typography>
+            {r.note && (
+              <Typography sx={{ fontSize: 13, lineHeight: 1.5, ml: 'auto' }} color="text.secondary">
+                {r.note}
+              </Typography>
+            )}
+          </Box>
+        ))}
+      </Card>
+    );
+  }
   return (
     <Card variant="outlined" className="crowd-card"
       sx={{
@@ -278,9 +311,7 @@ export function CrowdCard({ level, word, note, peopleHtml }) {
         mx: 2, mt: 0, mb: 0, px: 2, py: 1.5,
         bgcolor: 'background.paper',
       }}>
-      <Typography sx={{ fontSize: 15, fontWeight: 700, color: 'text.secondary', whiteSpace: 'nowrap' }}>
-        混雑情報
-      </Typography>
+      {title}
       <span dangerouslySetInnerHTML={{ __html: peopleHtml || '' }} />
       <Typography sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.5, whiteSpace: 'nowrap' }}>{word}</Typography>
       {note && (
