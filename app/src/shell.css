@@ -971,6 +971,10 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 /* 現在地から近い駅・バス停 */
 .nearby-box{padding:4px 16px 8px}
 .home-wrap .nearby-box{padding-left:0;padding-right:0}
+/* 会社選択は外枠（.home-wrap）が左右16pxを持つため、見出しの青い棒・
+   タイトルもその左端に揃える（見出し自体の16pxを重ねない） */
+.home-wrap .section-title{padding-left:12px;padding-right:0}
+.home-wrap .section-title::before{left:0}
 .nearby-btn{white-space:nowrap;max-width:100%}
 .nearby-head{font-size:15px;font-weight:700;margin:16px 0 6px}
 .nearby-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;

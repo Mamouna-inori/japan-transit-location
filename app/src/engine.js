@@ -2590,16 +2590,36 @@ function stationIndexByName(){
     lineName:genLineDispName(op,l),color:l.color,
     numHtml:genNumHtml(st,l),go:[l.id,st[0],"down"]});}
  return map;}
+/* HeartRails/OSMの路線欄は「東急田園都市線」のような路線名のことも、
+   「東京急行電鉄」「小田急電鉄」のような会社名だけのこともある。
+   会社名の表記ゆれを短縮名へ寄せて照合する。 */
+const NEARBY_COMPANY_ALIAS={
+ "東京急行電鉄":"東急","東急電鉄":"東急","小田急電鉄":"小田急",
+ "京王電鉄":"京王","西武鉄道":"西武","東武鉄道":"東武","京成電鉄":"京成",
+ "京浜急行電鉄":"京急","京急電鉄":"京急","東京地下鉄":"東京メトロ",
+ "東京都交通局":"都営","相模鉄道":"相鉄","阪急電鉄":"阪急",
+ "阪神電気鉄道":"阪神","南海電気鉄道":"南海","京阪電気鉄道":"京阪",
+ "近畿日本鉄道":"近鉄","名古屋鉄道":"名鉄","西日本鉄道":"西鉄",
+ "東日本旅客鉄道":"JR","西日本旅客鉄道":"JR","東海旅客鉄道":"JR",
+ "北海道旅客鉄道":"JR","四国旅客鉄道":"JR","九州旅客鉄道":"JR",
+ "首都圏新都市鉄道":"つくばエクスプレス","埼玉高速鉄道":"埼玉高速",
+ "横浜市交通局":"横浜市営","大阪市高速電気軌道":"Osaka Metro"};
+function nearbyNormLine(s){
+ let t=String(s||"").normalize("NFKC").trim();
+ for(const [full,short] of Object.entries(NEARBY_COMPANY_ALIAS))
+  if(t.startsWith(full))t=short+t.slice(full.length);
+ return t;}
 function nearbyMatchStation(st,index){
  const cands=index.get(normStationName(st.name))||[];
  if(!cands.length)return null;
- const core=s=>String(s||"").normalize("NFKC")
+ const core=s=>nearbyNormLine(s)
   .replace(/^(JR|小田急|京王|東急|西武|東武|京成|京急|東京メトロ|都営|相鉄|阪急|阪神|南海|京阪|近鉄|名鉄|Osaka Metro|横浜市営|埼玉高速)/,"")
   .replace(/[・\s]/g,"");
  let best=null,bestScore=-1;
  for(const c of cands){
   let score=0;
-  for(const hl of st.lines||[]){
+  for(const rawHl of st.lines||[]){
+   const hl=nearbyNormLine(rawHl);
    if(hl===c.lineName)score=Math.max(score,50);
    else if(core(hl)&&core(hl)===core(c.lineName))score=Math.max(score,45);
    else if(core(hl)&&core(c.lineName)&&
@@ -2618,7 +2638,13 @@ function nearbyHtml(){
  else if(s.status==="done"){
   const stItems=s.stations.map((st,i)=>{
    const m=nearbyMatched[i];
-   const sub=(st.lines||[]).join("・")+(m?"":"（対応画面なし）");
+   /* 会社名だけの欄（東京急行電鉄等）は照合できた路線名で出す */
+   const dispLines=(st.lines||[]).map(raw=>{
+    const hl=nearbyNormLine(raw);
+    if(m&&hl===m.short&&m.lineName)
+     return m.lineName.startsWith(m.short)?m.lineName:m.short+m.lineName;
+    return hl;});
+   const sub=[...new Set(dispLines)].join("・")+(m?"":"（対応画面なし）");
    return `<button class="nearby-item" data-nearby-station="${i}"${m?"":" disabled"}>
     <span class="nearby-item-main"><span class="nearby-item-name">${esc(st.name)}駅</span>
     <span class="nearby-item-sub">${esc(sub)}</span></span>
@@ -3971,10 +3997,13 @@ async function busSearch(q){
    try{return await busSearchStops(c.id,q);}
    catch(e){return[];/* 1社の失敗で全体を落とさない */}}));
   const hits=perCompany.flat();
-  hits.sort((a,b)=>(b.stop===q)-(a.stop===q));
+  /* 表示は上位10件に絞るため、完全一致→前方一致→部分一致の順に並べる */
+  const rank=h=>h.stop===q?0:h.stop.startsWith(q)?1:2;
+  hits.sort((a,b)=>rank(a)-rank(b)||a.stop.length-b.stop.length||
+   a.stop.localeCompare(b.stop,"ja"));
   busStopHits=hits;
  }catch(e){busError="バス停を取得できませんでした。時間をおいて再度お試しください。";busStopHits=[];}
- busLoading=false;renderBus(false);}
+ busLoading=false;renderBus(false);scrollBusHits("busHits");}
 async function busOpenStop(company,stop,code,toStop,toCode){
  busStop=stop;busStopCode=code||stop;busStopCompany=company;
  busToStop=toStop||"";busToCode=toCode||"";
@@ -4015,7 +4044,13 @@ async function busSearchTo(q){
  busToQuery=q;busLoading=true;renderBus(false);
  try{busToHits=await busSearchStops(busStopCompany,q);}
  catch(e){busError="降車バス停を取得できませんでした。";busToHits=[];}
- busLoading=false;renderBus(false);}
+ busLoading=false;renderBus(false);scrollBusHits("busToHits");}
+/* 検索後は検索結果の先頭へスクロール移動する（結果は10件・最上部表示） */
+function scrollBusHits(id){
+ requestAnimationFrame(()=>{
+  const el=document.getElementById(id);if(!el)return;
+  const reduce=window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({block:"start",behavior:reduce?"auto":"smooth"});});}
 function openBusForStation(name){
  if(!name)return;
  setView("bus");
@@ -4039,12 +4074,13 @@ function renderBus(keepScroll=true){
     <button class="bus-fav-btn" data-bus-fav-del="${i}" aria-label="削除">×</button>
    </div>`).join("")}</div>`:"";
  const hitsHtml=busStopHits==null?"":busStopHits.length?
-  `<p class="section-title">バス停（${busStopHits.length}件）</p>
-   <div class="bus-stop-list">${busStopHits.map((h,i)=>`
+  `<p class="section-title" id="busHits">バス停（${busStopHits.length>10
+    ?`全${busStopHits.length}件中10件`:`${busStopHits.length}件`}）</p>
+   <div class="bus-stop-list">${busStopHits.slice(0,10).map((h,i)=>`
     <button class="bus-stop-item" data-bus-stop="${i}">
      ${busCompanyBadgeHtml(h.company)}
      <span>${esc(h.stop)}</span></button>`).join("")}</div>`
-  :`<p class="empty">「${esc(busQuery)}」に一致するバス停がありません。</p>`;
+  :`<p class="empty" id="busHits">「${esc(busQuery)}」に一致するバス停がありません。</p>`;
  const isFav=busStop&&busFavorites.some(f=>f.company===busStopCompany&&f.stop===busStop&&(f.toStop||"")===busToStop);
  const needsTo=BUS_COMPANIES.find(c=>c.id===busStopCompany)?.needsTo;
  const toHtml=(busStop&&needsTo&&busApproach==null)?`
@@ -4055,7 +4091,7 @@ function renderBus(keepScroll=true){
    <button class="chip" data-bus-to-search aria-pressed="true">検索</button>
   </div>
   ${busToHits==null?"":busToHits.length?
-   `<div class="bus-stop-list">${busToHits.map((h,i)=>`
+   `<div class="bus-stop-list" id="busToHits">${busToHits.slice(0,10).map((h,i)=>`
      <button class="bus-stop-item" data-bus-to-stop="${i}"><span>${esc(h.stop)}</span></button>`).join("")}</div>`
    :`<p class="empty">一致する降車バス停がありません。</p>`}`:"";
  const approachHtml=!busStop?"":`
@@ -4089,16 +4125,15 @@ function renderBus(keepScroll=true){
     placeholder="バス停名で検索（例: 渋谷駅前）" aria-label="バス停名">
    <button class="chip" data-bus-search aria-pressed="true">検索</button>
   </div>
-  ${nearbyHtml()}
   ${busLoading?`<p class="loading">バス情報を読み込んでいます…</p>`:""}
   ${busError?`<p class="empty">${esc(busError)}</p>`:""}
-  ${/* お気に入りは検索結果より上に置く。検索中・待機中は検索欄の直下、
-       接近情報／降車指定を表示中はその次（検索結果の前）に置き、
-       検索結果が多くても埋もれないようにする。 */busStop?"":favHtml}
+  ${/* 検索結果は10件に絞って一番上（検索欄の直下）に出す。
+       現在地の結果やお気に入りの下に埋もれさせない。 */hitsHtml}
+  ${nearbyHtml()}
+  ${busStop?"":favHtml}
   ${toHtml}
   ${approachHtml}
   ${busStop?favHtml:""}
-  ${hitsHtml}
   <p class="notice" style="padding:16px 20px">都営バスの位置情報は、東京都交通局・公共交通オープンデータ協議会「東京都交通局 バスロケーション情報」（CC BY 4.0）を利用しています。各社公式バスロケーションを利用しています。別会社・別系統でも同じ区間を行くバスは運行会社名付きでまとめて表示します。収録会社: 都営バス、神奈川中央交通、小田急バス、京王バス・西東京バス、関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、新京成バス、東洋バス、小湊バス、江ノ電バス、立川バス、伊豆箱根バス、仙台市バス、山交バス、八戸市営バス、会津バス、函館バス、東急バス、横浜市営バス、西武バス、東武バス、京成バス、国際興業バス。</p>
  </div>`;
  bindNearby(pane);

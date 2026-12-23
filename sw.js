@@ -1,5 +1,5 @@
 // Service Worker: アプリシェルのみキャッシュ。API応答は鮮度優先でキャッシュしない。
-const CACHE = "train-location-shell-v76";
+const CACHE = "train-location-shell-v77";
 const SHELL = [
   "./",
   "index.html",
