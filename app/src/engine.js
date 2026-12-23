@@ -208,21 +208,23 @@ function restoreScroll(pane,top){
  /* MUIプレースホルダのマウント待ちでコンテンツ高さが一時的に潰れ、
     ブラウザがscrollTopをクランプして先頭に戻すのが根本原因。
     旧コンテンツ高さのスペーサーを残してクランプ自体を防ぐ。 */
+ let spacer=null;
  if(pane._keepH&&pane._keepH>pane.clientHeight){
-  const spacer=document.createElement("div");
+  spacer=document.createElement("div");
   spacer.className="scroll-keep-spacer";
   spacer.style.height=pane._keepH+"px";
-  pane.appendChild(spacer);
-  setTimeout(()=>spacer.remove(),1600);}
+  pane.appendChild(spacer);}
  pane._keepH=0;
  const start=Date.now();
  const apply=()=>{
-  if(Date.now()-start>1600||top===0)return;
-  if(lastTouchAt>start+30)return; /* ユーザーが触ったら追従をやめる */
+  if(Date.now()-start>3200||top===0)return;
+  if(lastTouchAt>start+30){ /* ユーザーが触ったら追従をやめ、スペーサーも外す */
+   if(spacer){spacer.remove();spacer=null;}return;}
   if(Math.abs(pane.scrollTop-top)>2)pane.scrollTop=top;};
  pane.scrollTop=top;
  requestAnimationFrame(()=>{apply();requestAnimationFrame(apply);});
- [60,150,300,550,900,1400].forEach(ms=>setTimeout(apply,ms));}
+ [60,150,300,550,900,1400,2200,3000].forEach(ms=>setTimeout(apply,ms));
+ if(spacer)setTimeout(()=>{if(spacer){spacer.remove();apply();}},3300);}
 /* Material Icons (inline SVG paths, no external font) */
 const MI={
  schedule:"M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z",
@@ -1372,10 +1374,11 @@ function setView(v){
  ["depart","location","stations","more","home","lines","bus"].forEach(x=>$("pane-"+x)?.classList.toggle("active",x===v));
  renderNav();
  if(v==="location"&&prevView!=="location")requestAnimationFrame(()=>{resolveTrainCardOverlap($("pane-location"));GEN_OPS.includes(operator)?centerGenStation(false):operator==="keio"?centerKeioStation(false):operator==="jr"?centerJrStation(false):operator==="toei"?centerToeiStation(false):operator==="sotetsu"?centerSotetsuStation(false):centerStation(false);});
- if(v==="stations")renderStations(false);
- if(v==="lines")renderLines(false);
- if(v==="more")renderMore(false);
- if(v==="bus")renderBus(false);
+ /* 一度描画済みのペインへ戻るときはスクロール位置を保持する */
+ if(v==="stations")renderStations(!!$("pane-stations")?.innerHTML.trim());
+ if(v==="lines")renderLines(!!$("pane-lines")?.innerHTML.trim());
+ if(v==="more")renderMore(!!$("pane-more")?.innerHTML.trim());
+ if(v==="bus")renderBus(!!$("pane-bus")?.innerHTML.trim());
  navPush();}
 /* ===== 運行状況バナー ===== */
 function statusBanner(){
@@ -2671,8 +2674,9 @@ function nearbyHtml(){
    ${body}
   </div>`;}
 function nearbyRerender(){
- if(view==="home")renderHome(false);
- else if(view==="bus")renderBus(false);}
+ /* 読み込み・結果表示のたびに先頭へ戻さない */
+ if(view==="home")renderHome(true);
+ else if(view==="bus")renderBus(true);}
 async function nearbySearch(){
  if(!navigator.geolocation){
   nearbyState={...nearbyState,status:"error",
@@ -2716,25 +2720,47 @@ function nearbyHaversineM(lat1,lon1,lat2,lon2){
  const a=Math.sin(rad(lat2-lat1)/2)**2+
   Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(rad(lon2-lon1)/2)**2;
  return Math.round(6371000*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a)));}
+/* Overpassは混雑時に502/504を返す（2026-12-24朝実測: overpass-api.de
+   POSTは502、GETは成功と失敗が混在、kumiは504、openstreetmap.frは成功）。
+   単一エンドポイント・単一方式だとバス停も駅補完も同時に死ぬため、
+   複数ミラー×GET/POSTでフォールバックする。クエリも正規表現・nwrを
+   避けた軽い形にする（重い形は容量エラーになりやすい）。 */
+async function overpassQuery(q){
+ const attempts=[
+  ["https://overpass-api.de/api/interpreter","GET"],
+  ["https://overpass.openstreetmap.fr/api/interpreter","GET"],
+  ["https://overpass.kumi.systems/api/interpreter","POST"],
+  ["https://overpass-api.de/api/interpreter","POST"]];
+ let lastErr=null;
+ for(const [ep,method] of attempts){
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),18000);
+  try{
+   const r=method==="GET"
+    ?await fetch(ep+"?data="+encodeURIComponent(q),
+      {signal:ctl.signal,headers:{"Accept":"application/json"}})
+    :await fetch(ep,{method:"POST",signal:ctl.signal,
+      headers:{"Content-Type":"application/x-www-form-urlencoded",
+       "Accept":"application/json"},
+      body:"data="+encodeURIComponent(q)});
+   if(!r.ok)throw new Error("overpass "+r.status);
+   return await r.json();
+  }catch(e){lastErr=e;}
+  finally{clearTimeout(timer);}}
+ throw lastErr||new Error("overpass unavailable");}
 async function nearbyOsm(lat,lon){
  let busStops=[],stations=[];
- for(const radius of [1500,4000,8000]){
+ /* バス停は近距離、駅はHeartRails補完のため広めに取る。
+    HeartRailsは路線単位で数件しか返らず同名統合で5駅に満たない
+    ことがある（実測3駅）ため、駅補完が死ぬと駅も不足する。 */
+ for(const [busRadius,stRadius] of [[1500,4000],[4000,8000],[8000,8000]]){
   const q=`[out:json][timeout:15];(`+
-   `node["highway"="bus_stop"]["name"](around:${radius},${lat},${lon});`+
-   `node["railway"~"^(station|halt|tram_stop)$"]["name"](around:${radius},${lat},${lon});`+
-   `);out body 300;`;
-  const ctl=new AbortController();
-  const timer=setTimeout(()=>ctl.abort(),20000);
-  let d;
-  try{
-   const r=await fetch("https://overpass-api.de/api/interpreter",{
-    method:"POST",signal:ctl.signal,
-    headers:{"Content-Type":"application/x-www-form-urlencoded",
-     "Accept":"application/json"},
-    body:"data="+encodeURIComponent(q)});
-   if(!r.ok)throw new Error("overpass "+r.status);
-   d=await r.json();
-  }finally{clearTimeout(timer);}
+   `node["highway"="bus_stop"]["name"](around:${busRadius},${lat},${lon});`+
+   `node["railway"="station"]["name"](around:${stRadius},${lat},${lon});`+
+   `node["railway"="halt"]["name"](around:${stRadius},${lat},${lon});`+
+   `node["railway"="tram_stop"]["name"](around:${stRadius},${lat},${lon});`+
+   `);out body 400;`;
+  const d=await overpassQuery(q);
   const busByName=new Map(),stByName=new Map();
   for(const el of d.elements||[]){
    const name=el.tags?.name;
@@ -2753,7 +2779,7 @@ async function nearbyOsm(lat,lon){
     else if(line&&!prev.lines.includes(line))prev.lines.push(line);}}
   busStops=[...busByName.values()].sort((a,b)=>a.distance-b.distance);
   stations=[...stByName.values()].sort((a,b)=>a.distance-b.distance);
-  if((busStops.length>=5&&stations.length>=5)||radius===8000)break;}
+  if(busStops.length>=5&&stations.length>=5)break;}
  return {busStops:busStops.slice(0,5),stations};}
 function bindNearby(pane){
  pane.querySelector("[data-nearby]")?.addEventListener("click",nearbySearch);
@@ -2813,7 +2839,7 @@ function renderHome(keepScroll=true){
  paneScrollRestore(pane,_scroll);}
 function showHome(){if(view==="depart"||view==="location")returnView=view;view="home";document.body.dataset.view="home";
  ["depart","location","stations","more","home","lines","bus"].forEach(x=>$("pane-"+x)?.classList.toggle("active",x==="home"));
- renderHome(false);renderNav();navPush();}
+ renderHome(!!$("pane-home")?.innerHTML.trim());renderNav();navPush();}
 function showLines(){if(view==="depart"||view==="location")returnView=view;setView("lines");}
 /* ===== 事業者切替 ===== */
 let operator=["keio","jr","toei","sotetsu","seibu","keisei","keikyu","tx","yokohama","metro","tokyu","tobu","jrwest","keihan","kintetsu","meitetsu","jrhokkaido","osakametro","nishitetsu","jrcentral","jrshikoku","jrdoko","hankyu","hanshin","nankai","enoden","sakura","igr","aoimori","irishikawa","ainokaze","tokimeki","utsunomiya","hakodate","toyama","manyo","toyohashi","aikan"].includes(params.get("operator"))?params.get("operator"):store.get("operator","odakyu");
@@ -3996,7 +4022,7 @@ function busCompanyBadgeHtml(idOrName){
  const full=c?c.name:String(idOrName||"");
  return `<span class="bus-company-badge" title="${esc(full)}">${esc(busCompanyShort(idOrName))}</span>`;}
 let busQuery="",busStop="",busStopCode="",busStopCompany="",busApproach=null,
- busStopHits=null,busLoading=false,busError="",
+ busStopHits=null,busLoading=false,busError="",busFailedCompanies=[],
  busToQuery="",busToStop="",busToCode="",busToHits=null;
 let busFavorites=store.get("busFavorites",[]);
 function busFavKey(f){return f.company+"|"+f.stop;}
@@ -4009,7 +4035,7 @@ async function busSearchStops(companyId,q){
 async function busSearch(q){
  busQuery=q;busLoading=true;busError="";busApproach=null;busStop="";
  busToStop="";busToHits=null;
- renderBus(false);
+ renderBus(true);
  try{
   const perCompany=await Promise.all(BUS_COMPANIES.map(async c=>{
    try{return await busSearchStops(c.id,q);}
@@ -4021,23 +4047,25 @@ async function busSearch(q){
    a.stop.localeCompare(b.stop,"ja"));
   busStopHits=hits;
  }catch(e){busError="バス停を取得できませんでした。時間をおいて再度お試しください。";busStopHits=[];}
- busLoading=false;renderBus(false);scrollBusHits("busHits");}
+ busLoading=false;renderBus(true);scrollBusHits("busHits");}
 async function busOpenStop(company,stop,code,toStop,toCode){
  busStop=stop;busStopCode=code||stop;busStopCompany=company;
  busToStop=toStop||"";busToCode=toCode||"";
  const c=BUS_COMPANIES.find(x=>x.id===company);
- if(c?.needsTo&&!busToCode){busApproach=null;renderBus(false);return;}
- busLoading=true;busError="";busApproach=null;renderBus(false);
+ if(c?.needsTo&&!busToCode){busApproach=null;renderBus(true);return;}
+ busLoading=true;busError="";busApproach=null;renderBus(true);
  try{
   if(c?.needsTo){
    /* 別会社・別系統でも同じ区間を行くバスをまとめて表示する。
       乗車・降車バス停名で全社を横断検索して接近順にマージする。 */
+   busFailedCompanies=[];
    const perCompany=await Promise.all(
     BUS_COMPANIES.filter(x=>x.needsTo).map(async cc=>{
      try{
       const d=await genFetchJson(cc.approachUrl(stop,busToStop));
       return (d.buses||[]).map(b=>({...b,companyId:cc.id}));
-     }catch(e){return[];/* 1社の失敗で全体を落とさない */}}));
+     }catch(e){busFailedCompanies.push(cc.short||cc.name);
+      return[];/* 1社の失敗で全体を落とさない。ただし無言で欠けさせず注記する */}}));
    const all=perCompany.flat();
    const seen=new Set();
    busApproach=all.filter(b=>{
@@ -4057,12 +4085,12 @@ async function busOpenStop(company,stop,code,toStop,toCode){
    all.sort((a,b)=>(a.stopsAway??99)-(b.stopsAway??99));
    busApproach=all;}
  }catch(e){busError="接近情報を取得できませんでした。";busApproach=[];}
- busLoading=false;renderBus(false);}
+ busLoading=false;renderBus(true);}
 async function busSearchTo(q){
- busToQuery=q;busLoading=true;renderBus(false);
+ busToQuery=q;busLoading=true;renderBus(true);
  try{busToHits=await busSearchStops(busStopCompany,q);}
  catch(e){busError="降車バス停を取得できませんでした。";busToHits=[];}
- busLoading=false;renderBus(false);scrollBusHits("busToHits");}
+ busLoading=false;renderBus(true);scrollBusHits("busToHits");}
 /* 検索後は検索結果の先頭へスクロール移動する（結果は10件・最上部表示） */
 function scrollBusHits(id){
  requestAnimationFrame(()=>{
@@ -4134,7 +4162,8 @@ function renderBus(keepScroll=true){
        ${b.vehicle?`<span>車両 ${esc(b.vehicle)}</span>`:""}
       </div>
      </div>`).join("")}</div>`
-   :`<p class="empty">接近中のバスはありません。</p>`}`;
+   :`<p class="empty">接近中のバスはありません。</p>`}
+  ${busApproach!=null&&busFailedCompanies.length?`<p class="notice" style="padding:4px 20px">${esc([...new Set(busFailedCompanies)].join("・"))}の接近情報は現在取得できませんでした（公式配信に接続できないため）。表示されていないバスがある場合があります。</p>`:""}`;
  pane.innerHTML=`<div class="home-wrap">
   <h2 class="home-title">バス接近情報</h2>
   <p class="home-sub">公式バスロケーションから、バス停への接近を表示します。別会社・別系統でも同じ区間を行くバスをまとめて表示します。</p>
@@ -4171,7 +4200,7 @@ function renderBus(keepScroll=true){
  pane.querySelectorAll("[data-bus-fav]").forEach(b=>b.onclick=()=>{
   const f=busFavorites[+b.dataset.busFav];
   if(f)busOpenStop(f.company,f.stop,f.code,f.toStop,f.toCode);});
- const saveFavs=()=>{store.set("busFavorites",busFavorites);renderBus(false);};
+ const saveFavs=()=>{store.set("busFavorites",busFavorites);renderBus(true);};
  pane.querySelectorAll("[data-bus-fav-del]").forEach(b=>b.onclick=()=>{
   busFavorites.splice(+b.dataset.busFavDel,1);saveFavs();});
  pane.querySelectorAll("[data-bus-fav-up]").forEach(b=>b.onclick=()=>{
