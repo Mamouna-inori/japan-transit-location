@@ -3567,9 +3567,31 @@ function renderStations(keepScroll=true){
    セッショントークンを使う。保存は Worker + KV。有効な社は Worker の
    /sync/providers が返し、未設定の間は準備中表示。 */
 const SYNC_KEY_RE=/^odakyuM3\.(myStations|busFavorites|history|theme|auto)/;
-let syncState={email:sessionStorage.getItem("syncEmail")||"",
- provider:sessionStorage.getItem("syncProvider")||"",
- token:sessionStorage.getItem("syncToken")||"",msg:""};
+/* ログインセッションは localStorage に保持する。sessionStorage だと
+   タブ／PWAを閉じたときやSW更新後の再起動で消え、バージョンが変わる
+   たびに再ログインが必要になっていた。旧 sessionStorage 分は移行する。
+   同期対象キー（odakyuM3.*）とは別名にし、トークン自体は同期しない。 */
+function syncStoreSave(){
+ try{
+  if(syncState.token){
+   localStorage.setItem("syncToken",syncState.token);
+   localStorage.setItem("syncProvider",syncState.provider||"");
+   localStorage.setItem("syncEmail",syncState.email||"");
+  }else{
+   localStorage.removeItem("syncToken");
+   localStorage.removeItem("syncProvider");
+   localStorage.removeItem("syncEmail");}
+  sessionStorage.removeItem("syncToken");
+  sessionStorage.removeItem("syncProvider");
+  sessionStorage.removeItem("syncEmail");
+ }catch(e){}}
+let syncState={email:localStorage.getItem("syncEmail")||
+   sessionStorage.getItem("syncEmail")||"",
+ provider:localStorage.getItem("syncProvider")||
+   sessionStorage.getItem("syncProvider")||"",
+ token:localStorage.getItem("syncToken")||
+   sessionStorage.getItem("syncToken")||"",msg:""};
+if(syncState.token)syncStoreSave();
 function syncCollect(){
  const data={};
  for(let i=0;i<localStorage.length;i++){
@@ -3610,9 +3632,7 @@ async function syncNow(){
  syncState.token=t;
  syncState.provider=h.get("sync_provider")||"";
  syncState.email=h.get("sync_label")||"";
- sessionStorage.setItem("syncToken",t);
- sessionStorage.setItem("syncProvider",syncState.provider);
- sessionStorage.setItem("syncEmail",syncState.email);
+ syncStoreSave();
  window.history.replaceState(null,"",location.pathname+location.search);
  setTimeout(()=>syncNow(),0);})();
 function syncSectionHtml(){
@@ -3637,8 +3657,7 @@ function bindSyncSection(){
   fetch(API_BASE+"/sync/session",{method:"DELETE",
    headers:{Authorization:"Bearer "+syncState.token}}).catch(()=>{});
   syncState={email:"",provider:"",token:"",msg:""};
-  sessionStorage.removeItem("syncToken");sessionStorage.removeItem("syncEmail");
-  sessionStorage.removeItem("syncProvider");
+  syncStoreSave();
   renderMore();};
  if(syncState.token)return;
  /* Google以外のSNS（Worker /sync/providers で有効な社だけ表示） */
@@ -3668,9 +3687,7 @@ function bindSyncSection(){
      syncState.email=payload.email||"";
     }catch(e){}
     syncState.provider="Google";
-    sessionStorage.setItem("syncToken",syncState.token);
-    sessionStorage.setItem("syncProvider",syncState.provider);
-    sessionStorage.setItem("syncEmail",syncState.email);
+    syncStoreSave();
     await syncNow();}});
   const el=$("syncBtn");
   if(el)window.google.accounts.id.renderButton(el,
@@ -3732,6 +3749,8 @@ function renderMore(keepScroll=true){
      {label:"自動更新（30秒）",sub:autoRefresh?"ON":"OFF",chevron:true}]},
     (kind,i)=>{if(kind!=="pick")return;
      if(i===0){cycleTheme();renderMore();}else{setAuto(!autoRefresh);renderMore();}})}
+  <p class="section-title">バージョン</p>
+  <p class="notice" id="appVersion" style="padding:4px 20px">バージョンを確認しています…</p>
   ${syncSectionHtml()}
   <p class="section-title">開発者コンタクト</p>
   ${muiHtml("list",{items:[
@@ -3782,8 +3801,27 @@ function renderMore(keepScroll=true){
   ・伊予鉄道市内電車、広島電鉄（停留所ごとの到着予測のみ公開のため）<br>
   対応範囲は今後も見直していきます。</p>
 `;
- bindOperatorSwitch(pane);bindSyncSection();
+ bindOperatorSwitch(pane);bindSyncSection();fillAppVersion();
  paneScrollRestore(pane,_scroll);}
+/* バージョン表記は sw.js のキャッシュ名（train-location-shell-vNN）から
+   実行時に取得する。swを上げるたびに自動で追随し、手書き固定にしない。
+   取得できない場合は実際に保持しているキャッシュ名から読む。 */
+async function fillAppVersion(){
+ const el=$("appVersion");if(!el)return;
+ const show=v=>{if(el.isConnected)el.textContent="バージョン v"+v;};
+ try{
+  const res=await fetch(new URL("sw.js",location.href),{cache:"no-store"});
+  if(res.ok){
+   const m=(await res.text()).match(/train-location-shell-v(\d+)/);
+   if(m){show(m[1]);return;}}
+ }catch(e){}
+ try{
+  const keys=await caches.keys();
+  const vs=keys.map(k=>k.match(/^train-location-shell-v(\d+)$/)).filter(Boolean)
+   .map(m=>Number(m[1]));
+  if(vs.length){show(Math.max(...vs));return;}
+ }catch(e){}
+ if(el.isConnected)el.textContent="バージョンを取得できませんでした";}
 /* ===== バス接近情報（公式バスロケ統合・2026-12-23） =====
    「バスあと何分」の使いやすい点（バス停検索・お気に入り・まとめて表示・
    ○個前の停留所表示）を取り入れ、電車とは分けた別画面にした。
