@@ -429,6 +429,8 @@ Worker の時刻表補完ルート（`/navitime/timetable/*`、`/metro/timetable
 
 - 江ノ島電鉄: 公式JSON（Referer必須・Worker `/enoden/trains` 中継）。
   行先・遅延は公式データに無いため、行先は「○○方面行」で表示する。
+  車両形式は公式JSONの編成単位情報（藤沢方・鎌倉方、併結時は2編成）を
+  発車案内・列車詳細に表示する。
 - 東京さくらトラム: ODPT公開API（キー不要・CORS `*`・CC BY 4.0）。
   位置は直近停留場のみ。
 - IGRいわて銀河鉄道: ジョルダンMovEasy JSON（Worker `/igr/trains` でja抽出）。

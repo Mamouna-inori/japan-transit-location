@@ -7,7 +7,10 @@
    公式 https://www.enoden-location.jp/Home/TrainList?mode=1
    （Referer必須・CORSなし→Worker /enoden/trains 中継）。
    point_y は約61.5px刻みグリッド（偶数スロット=駅、奇数=駅間）。
-   行先・種別・遅延は公式データに無い。行先は「○○方面行」で表示する。 */
+   行先・種別・遅延は公式データに無い。行先は「○○方面行」で表示する。
+   main/sub は編成単位の車両情報（no=編成識別番号、type=形式）。
+   公式JSの前後判定から main=藤沢方編成、sub=鎌倉方編成（併結時のみ）。
+   形式は公式データそのまま表示し、無い場合は推測しない。 */
 const ENODEN_STATIONS=["藤沢","石上","柳小路","鵠沼","湘南海岸公園","江ノ島",
  "腰越","鎌倉高校前","七里ヶ浜","稲村ヶ崎","極楽寺","長谷","由比ヶ浜",
  "和田塚","鎌倉"];
@@ -21,9 +24,17 @@ export function enodenTrains(data){
   const slot=Math.round(((+r.point_y||44)-44)/61.54);
   const idx=Math.max(0,Math.min(14,slot/2));
   const up=+r.usF===1;
+  const formations=[["藤沢方",r.main],["鎌倉方",r.sub]]
+   .filter(([,v])=>v&&/^\d+$/.test(String(v.type||"").trim()))
+   .map(([side,v])=>({side,no:String(v.no||"").trim(),
+    type:String(v.type).trim()}));
+  const vehicleLabel=formations.map(f=>f.type+"形").join("＋");
+  const vehicleDetail=formations.map(f=>
+   f.side+" "+f.type+"形"+(f.no?"（"+f.no+"F）":"")).join("・");
   return{originOp:"enoden",key:"enoden_"+String(r.retsuBng).trim(),
    no:String(r.retsuBng).trim(),type:"普通",
    dest:up?"藤沢方面":"鎌倉方面",delay:0,cars:r.sub?4:2,up,
+   formations,vehicleLabel,vehicleDetail,
    pos:{lineId:"enoden",idx},
    note:"公式データに行先が無いため、進行方向の方面で表示しています",
    raw:r,stopsLoader:null};});}
