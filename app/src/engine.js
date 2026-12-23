@@ -2658,8 +2658,7 @@ function nearbyHtml(){
    ${stItems||`<p class="nearby-note">${s.stationError?"駅情報を取得できませんでした。":"近い駅が見つかりませんでした。"}</p>`}
    <p class="nearby-head">近いバス停</p>
    ${bsItems||`<p class="nearby-note">${s.busStopError?"バス停情報を取得できませんでした。":"近いバス停が見つかりませんでした。"}</p>`}
-   <p class="nearby-note">駅: HeartRails Express／バス停: © OpenStreetMap contributors（ODbL）。
-   バス停は名前で検索するため、公式の停留所名と異なる場合は見つからないことがあります。</p>`;}
+   <p class="nearby-note">バス停は名前で検索するため、公式の停留所名と異なる場合は見つからないことがあります。出典は「もっと見る」の「データの出典」をご覧ください。</p>`;}
  return `<p class="section-title">現在地から探す</p>
   <div class="nearby-box">
    <button class="chip nearby-btn" data-nearby${s.status==="loading"?" disabled":""}>
@@ -4128,12 +4127,11 @@ function renderBus(keepScroll=true){
   ${busLoading?`<p class="loading">バス情報を読み込んでいます…</p>`:""}
   ${busError?`<p class="empty">${esc(busError)}</p>`:""}
   ${/* 検索結果は10件に絞って一番上（検索欄の直下）に出す。
-       現在地の結果やお気に入りの下に埋もれさせない。 */hitsHtml}
-  ${nearbyHtml()}
-  ${busStop?"":favHtml}
+       バス接近情報も現在地セクションより上に出し、現在地は下に置く。 */hitsHtml}
   ${toHtml}
   ${approachHtml}
-  ${busStop?favHtml:""}
+  ${favHtml}
+  ${nearbyHtml()}
   <p class="notice" style="padding:16px 20px">都営バスの位置情報は、東京都交通局・公共交通オープンデータ協議会「東京都交通局 バスロケーション情報」（CC BY 4.0）を利用しています。各社公式バスロケーションを利用しています。別会社・別系統でも同じ区間を行くバスは運行会社名付きでまとめて表示します。収録会社: 都営バス、神奈川中央交通、小田急バス、京王バス・西東京バス、関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、新京成バス、東洋バス、小湊バス、江ノ電バス、立川バス、伊豆箱根バス、仙台市バス、山交バス、八戸市営バス、会津バス、函館バス、東急バス、横浜市営バス、西武バス、東武バス、京成バス、国際興業バス。</p>
  </div>`;
  bindNearby(pane);
