@@ -3843,10 +3843,13 @@ function renderMore(keepScroll=true){
   東京さくらトラムの列車ロケーション情報は東京都交通局・公共交通オープンデータ協議会
   「東京都交通局 列車ロケーション情報」（CC BY 4.0）、都営バスの位置情報は
   東京都交通局・公共交通オープンデータ協議会「東京都交通局 バスロケーション情報」
-  （CC BY 4.0）を利用しています。バス接近情報は各社公式バスロケーションを
+  （CC BY 4.0）を利用しています。京王バス・西武バスの位置情報は
+  公共交通オープンデータ協議会のGTFSリアルタイム／バスロケーション情報
+  （公共交通オープンデータ基本ライセンス）を利用しています。
+  バス接近情報は各社公式バスロケーションを
   利用し、別会社・別系統でも同じ区間を行くバスは運行会社名付きでまとめて
-  表示します。収録会社は都営バス、神奈川中央交通、小田急バス、京王バス・
-  西東京バス、関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、
+  表示します。収録会社は都営バス、神奈川中央交通、小田急バス、京王バス、
+  関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、
   新京成バス、東洋バス、小湊バス、江ノ電バス、立川バス、伊豆箱根バス、
   仙台市バス、山交バス、八戸市営バス、会津バス、函館バス、東急バス、
   横浜市営バス、西武バス、東武バス、京成バス、国際興業バスです。
@@ -3909,7 +3912,7 @@ const BUS_COMPANIES=[
   stopsUrl:q=>API_BASE+"/bus/odakyubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/odakyubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
- {id:"keiobus",name:"京王バス・西東京バス",short:"京王",color:"#dd0077",needsTo:true,
+ {id:"keiobus",name:"京王バス",short:"京王",color:"#dd0077",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/keiobus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/keiobus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
