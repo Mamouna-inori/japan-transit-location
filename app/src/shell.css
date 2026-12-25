@@ -619,7 +619,8 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 
 /* 女性専用車リンク（発車案内） */
 .women-row{padding:0 16px 4px}
-.women-link{display:inline-flex;align-items:center;min-height:36px;padding:2px 12px;border:1px solid #c2185b;border-radius:8px;color:#c2185b;font-size:14px;font-weight:700;text-decoration:none;background:color-mix(in srgb,#c2185b 8%,transparent)}
+.td-women{margin-top:8px}
+.women-link{display:inline-flex;align-items:center;min-height:36px;padding:2px 12px;max-width:100%;white-space:normal;line-height:1.5;text-align:left;border:1px solid #c2185b;border-radius:8px;color:#c2185b;font-size:14px;font-weight:700;text-decoration:none;background:color-mix(in srgb,#c2185b 8%,transparent)}
 .women-link:focus-visible{outline:4px solid #000;outline-offset:2px;box-shadow:0 0 0 6px #ffd43d}
 /* DADSローディング（円形スピナー） */
 .loading{display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}

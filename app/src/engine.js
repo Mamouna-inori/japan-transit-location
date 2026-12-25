@@ -805,7 +805,16 @@ function trainCardBodyHtml(up,band,sub){
    その時間帯（到着基準は最大60分前から）にある列車を対象とする
    近似判定。祝日・お盆/年末年始の土休日ダイヤ日・ダイヤ乱れ時の
    設定中止は判定できないため、その旨READMEに明記する。
-   号車が公式に確認できないものは号車を出さない。 */
+   号車が公式に確認できないものは号車を出さない。
+   設定区間（section）は各社公式ページで確認できた範囲だけ持たせ、
+   発車案内・列車詳細のチップに「女性専用車 ◯号車（区間）」と出す。
+   列車カードのバッジは幅82pxに区間が収まらないため従来どおり
+   「女性専用車」のみ。区間は公式の設定範囲そのものを出し、始発駅が
+   列車ごとに変わるものは「○○まで」、終点より手前で終了するものは
+   終了駅まで（例: 総武線三鷹行は御茶ノ水まで、南海なんば行は
+   天下茶屋まで）を明示する。公式に区間の明記がないもの
+   （都営新宿線・大江戸線、京急、西鉄、TX夜間、東武区間準急等）は
+   区間を出さない。 */
 function womenOnlyInfo(ctx){
  const op=ctx.op||"",line=String(ctx.lineName||""),type=String(ctx.type||""),
   dest=String(ctx.dest||"").replace(/\s/g,""),cars=+ctx.cars||0;
@@ -816,40 +825,45 @@ function womenOnlyInfo(ctx){
  const inWin=(a,b)=>min>=a&&min<=b;
  const T=(re)=>re.test(type),D=(re)=>re.test(dest),L=(re)=>re.test(line);
  const carOk=(n)=>!n||cars===n;
- const R=(label)=>({label});
+ const R=(label,section)=>({label,section:section||""});
  if(/回送|試運転|臨時/.test(type))return null;
  switch(op){
  case "jr":
   if(!weekday)return null;
   if(L(/八高線/))return null; /* 八高線の川越行に女性専用車はない（埼京・川越線ルールの誤発火防止） */
   if(L(/埼京|川越線|りんかい|相鉄線直通/)){
-   if(D(/大崎|新木場/)&&inWin(390,580))return R("女性専用車 10号車");
-   if(D(/川越|大宮|武蔵浦和|赤羽/)&&inWin(1380,1439))return R("女性専用車 10号車");}
+   if(D(/大崎|新木場/)&&inWin(390,580))
+    return R("女性専用車 10号車",dest+"まで");
+   if(D(/川越|大宮|武蔵浦和|赤羽/)&&inWin(1380,1439))
+    return R("女性専用車 10号車",dest+"まで");}
   if(L(/中央線快速|青梅線/)&&D(/東京/)&&T(/快速/)&&!T(/特急/)&&inWin(390,570))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車",L(/青梅線/)?"青梅〜東京":"大月〜東京");
   if(L(/常磐線各駅停車/)&&D(/綾瀬|代々木上原|明治神宮前/)&&inWin(370,570))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車","取手〜"+dest);
   if(L(/中央・総武/)&&D(/三鷹|中野|御茶ノ水/)&&inWin(382,560))
-   return R("女性専用車 10号車");
+   return R("女性専用車 10号車","千葉〜御茶ノ水");
   /* 京浜東北・根岸線は10両編成のみ。画面名「横浜線・根岸線」も
      「根岸線」に一致するため、横浜線の8両編成（公式に女性専用車の
      設定なし）へ誤発火しないよう両数で切り分ける。両数不明時は
      推測表示しない。 */
-  if(L(/京浜東北|根岸線/)&&cars===10&&inWin(390,570))return R("女性専用車 3号車");
+  if(L(/京浜東北|根岸線/)&&cars===10&&inWin(390,570))
+   return R("女性専用車 3号車",
+    D(/大船|横浜|桜木町|磯子|新杉田|洋光台|港南台|本郷台|東京/)
+     ?"大宮〜東京":"大船〜品川");
   return null;
  case "odakyu":
   if(!weekday)return null;
   if(D(/綾瀬|北綾瀬|我孫子|取手/)&&T(/急行|準急|各駅停車/)&&inWin(370,570))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車",D(/我孫子|取手/)?"綾瀬まで":"始発駅〜"+dest);
   if(D(/新宿/)&&T(/快速急行|通勤急行|急行/)&&inWin(390,570))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車","始発駅〜新宿");
   return null;
  case "keio":
   if(!weekday||!carOk(10))return null;
   if(D(/新宿|本八幡/)&&T(/特急|急行|区間急行/)&&inWin(390,570))
-   return R("女性専用車 10号車");
+   return R("女性専用車 10号車","京王線内全区間");
   if(D(/京王八王子|高尾山口|橋本|府中|調布/)&&T(/特急|急行/)&&!T(/区間急行|ライナー/)
-    &&inWin(1080,1439))return R("女性専用車 10号車（調布まで）");
+    &&inWin(1080,1439))return R("女性専用車 10号車","新宿〜調布");
   return null;
  case "toei":
   if(!weekday)return null;
@@ -862,52 +876,70 @@ function womenOnlyInfo(ctx){
  case "sotetsu":
   if(!weekday)return null;
   if(D(/渋谷|池袋|和光市|森林公園|飯能|小川町/)&&inWin(240,570))
-   return R("女性専用車 1号車");
-  if(D(/横浜/)&&inWin(360,540))return R("女性専用車 最後部車両");
-  if(D(/新宿|川越|大宮|赤羽/)&&inWin(380,570))return R("女性専用車 最後部車両");
+   return R("女性専用車 1号車",D(/渋谷/)?"相鉄線内全線・渋谷まで":"相鉄線内全線・池袋まで");
+  if(D(/横浜/)&&inWin(360,540))return R("女性専用車 最後部車両","全線・横浜まで");
+  if(D(/新宿|川越|大宮|赤羽/)&&inWin(380,570))
+   return R("女性専用車 最後部車両","相鉄線内全線・大崎まで");
   return null;
  case "metro":
   if(!weekday)return null;
-  if(L(/日比谷線/)&&D(/中目黒/)&&inWin(450,540))return R("女性専用車");
-  if(L(/東西線/)&&D(/中野|三鷹/)&&inWin(417,540))return R("女性専用車");
-  if(L(/千代田線/)&&carOk(10)&&inWin(430,570))return R("女性専用車 1号車");
-  if(L(/有楽町線/)&&D(/新木場/)&&inWin(240,570))return R("女性専用車");
-  if(L(/半蔵門線/)&&inWin(240,570))return R("女性専用車");
+  if(L(/日比谷線/)&&D(/中目黒/)&&inWin(450,540))
+   return R("女性専用車","北千住〜中目黒");
+  if(L(/東西線/)&&D(/中野|三鷹/)&&inWin(417,540))
+   return R("女性専用車","西船橋〜大手町");
+  if(L(/千代田線/)&&carOk(10)&&inWin(430,570))
+   return R("女性専用車 1号車","北綾瀬・綾瀬〜代々木上原");
+  if(L(/有楽町線/)&&D(/新木場/)&&inWin(240,570))
+   return R("女性専用車","和光市・小竹向原〜新木場");
+  if(L(/半蔵門線/)&&inWin(240,570))return R("女性専用車","押上〜渋谷");
   if(L(/副都心線/)&&inWin(240,570)
-    &&D(/渋谷|元町|湘南台|海老名|池袋/))return R("女性専用車");
+    &&D(/渋谷|元町|湘南台|海老名|池袋/))
+   return R("女性専用車",D(/池袋/)?"渋谷〜池袋":"和光市・小竹向原〜渋谷");
   return null;
  case "tokyu":
   if(!weekday)return null;
   if(L(/田園都市線/)&&D(/渋谷|押上|久喜|南栗橋/)&&inWin(240,570))
-   return R("女性専用車 10号車");
-  if(L(/東横線|みなとみらい線/)&&inWin(240,570))return R("女性専用車 1号車");
+   return R("女性専用車 10号車",
+    D(/久喜|南栗橋/)?"中央林間〜押上":"中央林間〜"+dest);
+  if(L(/東横線|みなとみらい線/)&&inWin(240,570))
+   return R("女性専用車 1号車",
+    D(/元町|横浜|菊名|武蔵小杉|日吉/)?"森林公園・飯能〜元町・中華街"
+     :"元町・中華街〜池袋");
   if(L(/新横浜線/)&&inWin(240,570)
-    &&!D(/目黒|浦和美園|赤羽岩淵|西高島平|日吉/))return R("女性専用車 1号車");
+    &&!D(/目黒|浦和美園|赤羽岩淵|西高島平|日吉/))
+   return R("女性専用車 1号車",
+    D(/湘南台|海老名|新横浜/)?"日吉〜新横浜":"海老名・湘南台〜日吉");
   return null;
  case "seibu":
   if(!weekday||!carOk(10))return null;
   if(L(/池袋線|有楽町線/)&&D(/池袋|新木場|渋谷|元町/)
-    &&T(/急行|快速|準急/)&&inWin(380,570))return R("女性専用車 1号車");
+    &&T(/急行|快速|準急/)&&inWin(380,570))
+   return R("女性専用車 1号車","飯能〜"+(D(/元町/)?"元町・中華街":dest));
   if(L(/新宿線|拝島線/)&&D(/西武新宿/)&&T(/急行|準急/)&&inWin(380,570))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車","本川越・拝島〜西武新宿");
   return null;
  case "tobu":
   if(!weekday)return null;
   if(L(/東上線/)&&D(/池袋|新木場|渋谷|元町|湘南台|海老名/)
-    &&T(/急行|準急/)&&inWin(380,570))return R("女性専用車 1号車");
+    &&T(/急行|準急/)&&inWin(380,570))
+   return R("女性専用車 1号車",
+    D(/湘南台|海老名/)?"森林公園〜新横浜"
+     :D(/元町/)?"森林公園〜元町・中華街":dest+"まで");
   if(L(/野田線|アーバンパークライン/)&&inWin(240,540))
-   return R("女性専用車 柏寄り先頭車両");
+   return R("女性専用車 柏寄り先頭車両","全区間（大宮〜船橋）");
   if(L(/伊勢崎線|日光線|スカイツリーライン/)){
    if(T(/区間急行|区間準急/)&&cars!==6&&inWin(390,540))
-    return R("女性専用車 最後部車両");
+    return R("女性専用車 最後部車両",
+     T(/区間急行/)?"館林・南栗橋〜北千住":"");
    if(T(/急行|準急/)&&D(/押上|渋谷|中央林間/)&&inWin(240,560))
-    return R("女性専用車 最後部車両");
+    return R("女性専用車 最後部車両",
+     D(/中央林間/)?"久喜・南栗橋〜渋谷":"久喜・南栗橋〜"+dest);
    if(T(/普通|各駅停車/)&&D(/中目黒/)&&inWin(390,540))
-    return R("女性専用車 最後部車両");}
+    return R("女性専用車 最後部車両","南栗橋〜中目黒");}
   return null;
  case "keisei":
   if(weekday&&T(/通勤特急/)&&D(/京成上野|上野/)&&inWin(380,510))
-   return R("女性専用車 1号車");
+   return R("女性専用車 1号車","始発駅〜京成上野");
   return null;
  case "keikyu":
   if(weekday&&T(/快特|特急/)&&D(/品川/)&&inWin(420,540))
@@ -915,52 +947,64 @@ function womenOnlyInfo(ctx){
   return null;
  case "tx":
   if(!weekday)return null;
-  if(D(/秋葉原/)&&inWin(240,540))return R("女性専用車 1号車");
+  if(D(/秋葉原/)&&inWin(240,540))return R("女性専用車 1号車","全区間");
   if(D(/つくば|守谷/)&&inWin(1080,1439))return R("女性専用車 1号車");
   return null;
  case "jrwest":
   /* 毎日・始発〜終電。編成両数が確認できる場合だけ判定する */
   if(L(/琵琶湖線|JR京都線|京都線|JR神戸線|神戸線/)&&T(/普通/)&&cars===7)
-   return R("女性専用車 5号車相当");
-  if(L(/宝塚線/)&&T(/普通|快速|区間快速/)&&cars===7)return R("女性専用車 5号車相当");
+   return R("女性専用車 5号車相当",L(/神戸線/)?"大阪〜加古川":"草津〜大阪");
+  if(L(/宝塚線/)&&T(/普通|快速|区間快速/)&&cars===7)
+   return R("女性専用車 5号車相当","大阪・尼崎〜篠山口");
   if(L(/東西線|学研都市線/)&&T(/普通|快速|区間快速/)&&cars===7)
-   return R("女性専用車 5号車");
-  if(L(/環状線|ゆめ咲線/)&&T(/普通/)&&cars===8)return R("女性専用車 4号車");
-  if(L(/阪和線/)&&T(/普通|区間快速|快速/)&&cars===6)return R("女性専用車 3号車");
-  if(L(/大和路線/)&&T(/普通|快速/)&&cars===6)return R("女性専用車 3号車");
-  if(L(/おおさか東線/)&&T(/普通/)&&cars===6)return R("女性専用車 3号車");
-  if(L(/和歌山線/)&&T(/普通|快速/)&&cars===6)return R("女性専用車 3号車（王寺〜高田間）");
+   return R("女性専用車 5号車",L(/学研都市線/)?"木津〜京橋":"京橋〜尼崎");
+  if(L(/環状線|ゆめ咲線/)&&T(/普通/)&&cars===8)
+   return R("女性専用車 4号車","全線");
+  if(L(/阪和線/)&&T(/普通|区間快速|快速/)&&cars===6)
+   return R("女性専用車 3号車","天王寺〜和歌山");
+  if(L(/大和路線/)&&T(/普通|快速/)&&cars===6)
+   return R("女性専用車 3号車","奈良〜JR難波");
+  if(L(/おおさか東線/)&&T(/普通/)&&cars===6)
+   return R("女性専用車 3号車","大阪〜久宝寺");
+  if(L(/和歌山線/)&&T(/普通|快速/)&&cars===6)
+   return R("女性専用車 3号車","王寺〜高田");
   return null;
  case "hankyu":
   if(!weekday||!T(/通勤特急/)||!inWin(360,570))return null;
-  if(L(/神戸本線/))return R("女性専用車 8号車");
-  if(L(/宝塚本線/)&&D(/大阪梅田|梅田/))return R("女性専用車 8号車");
-  if(L(/京都本線/))return R("女性専用車 5号車");
+  if(L(/神戸本線/))return R("女性専用車 8号車","大阪梅田〜新開地");
+  if(L(/宝塚本線/)&&D(/大阪梅田|梅田/))
+   return R("女性専用車 8号車","川西能勢口〜大阪梅田");
+  if(L(/京都本線/))return R("女性専用車 5号車","大阪梅田〜京都河原町");
   return null;
  case "hanshin":
   if(weekday&&L(/本線/)&&T(/区間特急/)&&D(/大阪梅田|梅田/)&&inWin(360,510))
-   return R("女性専用車 大阪梅田側から4両目");
+   return R("女性専用車 大阪梅田側から4両目","御影〜大阪梅田");
   return null;
  case "keihan":
   if(weekday&&L(/本線/)&&T(/特急/)&&!T(/ライナー/)&&inWin(360,570))
-   return R("女性専用車 京都側から1両目");
+   return R("女性専用車 京都側から1両目","淀屋橋〜出町柳");
   return null;
  case "kintetsu":
   if(weekday&&L(/奈良線|難波線/)&&T(/快速急行/)&&D(/大阪難波|難波/)
-    &&cars===10&&inWin(240,570))return R("女性専用車 最後尾車両");
+    &&cars===10&&inWin(240,570))
+   return R("女性専用車 最後尾車両","近鉄奈良〜大阪難波");
   return null;
  case "nankai":
   if(!weekday||cars!==8||!D(/なんば/)||!inWin(380,510))return null;
-  if(L(/南海本線|空港線/)&&T(/急行|空港急行/))return R("女性専用車 なんば方面から4両目");
-  if(L(/高野線|泉北線/)&&T(/急行|区間急行/))return R("女性専用車 なんば方面から4両目");
+  if(L(/南海本線|空港線/)&&T(/急行|空港急行/))
+   return R("女性専用車 なんば方面から4両目","和歌山市・関西空港〜天下茶屋");
+  if(L(/高野線|泉北線/)&&T(/急行|区間急行/))
+   return R("女性専用車 なんば方面から4両目",
+    L(/泉北線/)?"和泉中央〜天下茶屋":"橋本・林間田園都市〜天下茶屋");
   return null;
  case "osakametro":
   if(!weekday)return null;
-  if(L(/御堂筋線/))return R("女性専用車 6号車");
-  if(L(/谷町線/)&&inWin(240,540))return R("女性専用車 3号車");
+  if(L(/御堂筋線/))return R("女性専用車 6号車","江坂〜なかもず");
+  if(L(/谷町線/)&&inWin(240,540))return R("女性専用車 3号車","大日〜八尾南");
   return null;
  case "kobedentetsu":
-  if(weekday&&cars===4&&inWin(420,1439))return R("女性専用車 新開地方から3両目");
+  if(weekday&&cars===4&&inWin(420,1439))
+   return R("女性専用車 新開地方から3両目","全線");
   return null;
  case "nishitetsu":
   if(weekday&&L(/天神大牟田線/)&&T(/急行|特急/)&&D(/天神/)&&cars===7
@@ -970,10 +1014,12 @@ function womenOnlyInfo(ctx){
 function womenBadgeHtml(ctx){
  const w=womenOnlyInfo(ctx);
  return w?`<span class="women-badge" title="女性専用車の設定がある列車です（判定は公式情報に基づく近似。祝日・ダイヤ乱れ時は設定が中止される場合があります）">女性専用車</span>`:"";}
+function womenChipText(w){
+ return w.section?`${w.label}（${w.section}）`:w.label;}
 function womenLinkHtml(ctx){
  const w=womenOnlyInfo(ctx);if(!w)return"";
  /* 公式リンクは解除。表示のみでリンクにしない */
- return `<span class="women-link" title="女性専用車の設定がある列車です（判定は公式情報に基づく近似。祝日・ダイヤ乱れ時は中止される場合があります）">女性専用車</span>`;}
+ return `<span class="women-link" title="女性専用車の設定がある列車です（判定は公式情報に基づく近似。祝日・ダイヤ乱れ時は中止される場合があります）">${esc(womenChipText(w))}</span>`;}
 /* 種別色。直通画面でも列車の所属会社単独表示と一致させるため、
    現在画面ではなく originOp（所属会社）と区間色で解決する。
    色系統は各社公式時刻表・公式路線図凡例・公式アプリ表示に合わせた
@@ -1237,6 +1283,7 @@ function trainSheetHead(o){
   <div class="td-dest">${o.destNumHtml||""}<h2>${esc(o.dest||"")}${o.destSuffix===false?"":`<span class="td-bound">行</span>`}</h2>
    ${o.delay?`<span class="delay-pill">${esc(o.delay)}分遅れ</span>`:""}</div>
   ${o.metaHtml?`<div class="meta">${o.metaHtml}</div>`:""}
+  ${o.womenHtml?`<div class="td-women">${o.womenHtml}</div>`:""}
  </div>`;}
 function timelineBox(rowsHtml,lineColor,noticeHtml,opts={}){
  let rows=rowsHtml||"";
@@ -2475,6 +2522,9 @@ async function showTrainDialog(code){
    from:details[0]?.arrive_times?.[0]?.station_name||"",cars,
    destNumHtml:destNumOdakyu(String(finals).split("／")[0]),dest:finals,
    delay:d.delay_min>0?d.delay_min:0,
+   womenHtml:womenLinkHtml({op:"odakyu",lineName:"小田急線",
+    type:d.train_type_name||TYPES[d.train_type]?.name||"",
+    dest:String(finals).split("／")[0],cars}),
    metaHtml:`${romanceMap.get(code)?.type?`<span>${esc(romanceMap.get(code).type)}</span>`:""}${inform}`})}
   ${crowdCardHtml(crowd,"次駅到着時・予測")}
   <div class="dialog-body" id="sheetBody" style="padding:0">
@@ -4713,6 +4763,7 @@ function showToeiTrainSheet(t){
   ${trainSheetHead({line:"都営新宿線",lineColor:TOEI_DARK,
    typeHtml:`<span class="type-chip" style="--bg:${t.type.includes("急行")?"#c0392b":TOEI_COLOR};--fg:${t.type.includes("急行")?"#fff":"#26300a"};--bd:${TOEI_DARK}">${esc(displayTypeName(t.type))}</span>`,
    no:t.no,from:t.from||"",destNumHtml:destNumToei(t.dest,3),dest:t.dest,delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:"toei",lineName:"都営新宿線",type:t.type,dest:t.dest}),
    metaHtml:""})}
   <div class="dialog-body" id="sheetBody" style="padding:0">
    ${timelineBox(rows,TOEI_DARK,`<p class="notice tl-notice">都営新宿線区間は時刻情報がありません。</p>`)}
@@ -4753,6 +4804,8 @@ async function showKeioTrainSheet(t){
    typeHtml:`<span class="type-chip k${t.sy}">${esc(KEIO_TYPES[t.sy]||"")}</span>`,
    no:t.code,from:dia[0]?.sn||"",cars:t.cars&&t.cars!=="0"?t.cars:"",
    destNumHtml:destNumKeio(keioDest(t)),dest:keioDest(t),delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:"keio",lineName:systemLabel,
+    type:KEIO_TYPES[t.sy]||"",dest:keioDest(t),cars:t.cars}),
    metaHtml:`${t.inf?`<span>${esc(naturalGuide(t.inf))}</span>`:""}`})}
   <div class="dialog-body" id="sheetBody" style="padding:0">
    ${timelineBox((rows||"<p class='empty'>時刻表情報がありません</p>")
@@ -5669,6 +5722,8 @@ function showJrTrainSheet(t){
    trainName:jrNicknameLabel(t)||"",no:t.trainNo,cars:t.cars||"",
    destNumHtml:t.sotetsu?destNumSotetsu(t.dest,t):destNumJr(t.dest,scr,t.lineColor,t),
    dest:t.dest,destSuffix:!/方面$/.test(t.dest),delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:t.sotetsu?"sotetsu":"jr",
+    lineName:scr?.name||t.lineName||"",type:t.typeFull,dest:t.dest,cars:t.cars}),
    metaHtml:`${t.preDepart?`<span>発車前（夜間停泊・初電）</span>`:""}`})}
   ${crowdCardHtml(t.congClass!=null?Math.min(5,Math.max(1,t.congClass+1)):0,t.congRate!=null?`混雑率 ${t.congRate}%`:"",t)}
   <div class="dialog-body" id="sheetBody" style="padding:0">${bodyHtml}</div>
@@ -5931,6 +5986,7 @@ async function showToeiOpSheet(t){
   ${trainSheetHead({line:"都営"+l.name,lineColor:l.color,
    typeHtml:`<span class="type-chip" style="${toeiTypeStyle(t)}">${esc(displayTypeName(t.type))}</span>`,
    no:t.no,from:t.from||"",destNumHtml:destNumToei(t.dest,l.id),dest:t.dest,delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:"toei",lineName:l.name,type:t.type,dest:t.dest}),
    metaHtml:""})}
   <div class="dialog-body" id="sheetBody" style="padding:0">
    ${rows?timelineBox(rows+(stops&&stops.length?truncationNoticeHtml(stops[stops.length-1]?.name,t.dest):""),
@@ -6333,6 +6389,8 @@ function showSotetsuSheet(t){
   ${trainSheetHead({line:systemLabel,lineColor:"#009ad6",
    typeHtml:`<span class="type-chip" style="--bg:${color};--fg:#fff;--bd:${color}">${esc(t.typeFull)}</span>`,
    no:genNoDisp(t.tokyu?"tokyu":"sotetsu",t.trainNo),cars:t.cars||"",destNumHtml:destNumSotetsu(t.dest,t),dest:t.dest,delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:t.tokyu?"tokyu":"sotetsu",lineName:systemLabel,
+    type:t.typeFull,dest:t.dest,cars:t.cars}),
    metaHtml:""})}
   <div class="dialog-body" id="sheetBody" style="padding:0">
    ${timelineBox((rows||"<p class='empty'>停車駅情報がありません</p>")
@@ -10210,6 +10268,8 @@ async function showGenTrainSheet(op,t){
    destNumHtml:genDestNum(op,line,t.dest,t),
    dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
    destSuffix:!!(t.dest&&!/方面$/.test(t.dest)),delay:t.delay||0,
+   womenHtml:womenLinkHtml({op:trainOriginOp(t,op),lineName:line.name,
+    type:t.type,dest:t.dest,cars:t.cars}),
    metaHtml:`${t.platform?`<span>${esc(t.platform)}番線</span>`:""}
     ${t.vehicleDetail?`<span>${esc(t.vehicleDetail)}</span>`:""}
     ${(!hasTimetable||!posInPattern)&&posText?`<span>${esc(posText)}</span>`:""}${noteText?`<span>${esc(noteText)}</span>`:""}`})}
@@ -10351,7 +10411,7 @@ window.__trainApp={
   destNumOdakyu,destNumKeio,destNumJr,destNumToei,destNumSotetsu,genDestNum,sectionNumHtml,sotetsuStationNum,sotetsuStationNumHtml,sotetsuRouteHint,globalDestNum,
   operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,formalDest,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
-  womenOnlyInfo,womenBadgeHtml,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
+  womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
   patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,
   genStopsSummary:(op)=>{const st=genEnsure(op);const by={};
    for(const t of st.trains){const k=(t.originOp||op)+"/"+(t.stopsLoader?"stops":"nostops");

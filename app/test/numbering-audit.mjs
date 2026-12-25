@@ -402,6 +402,20 @@ const report = await page.evaluate(() => {
       const a = A.womenOnlyInfo({ op: 'keio', lineName: '京王線', type: '特急', dest: '京王八王子', cars: 10, now: mon20 });
       const b = A.womenOnlyInfo({ op: 'toei', lineName: '大江戸線', type: '各駅停車', dest: '都庁前', cars: 8, now: mon8 });
       return a?.label.includes('10号車') && b?.label.includes('4号車') ? 'ok' : ''; })()],
+    ['女性専用車 区間チップ 総武三鷹行=千葉〜御茶ノ水/京浜東北方向別/南海=天下茶屋まで/都営=区間なし', (() => {
+      const mon = '2026-12-21T08:00:00+09:00';
+      const a = A.womenOnlyInfo({ op: 'jr', lineName: '中央・総武線各駅停車', type: '各駅停車', dest: '三鷹', cars: 10, now: mon });
+      const b = A.womenOnlyInfo({ op: 'jr', lineName: '京浜東北線・根岸線', type: '各駅停車', dest: '大船', cars: 10, now: mon });
+      const c = A.womenOnlyInfo({ op: 'jr', lineName: '京浜東北線・根岸線', type: '各駅停車', dest: '大宮', cars: 10, now: mon });
+      const d = A.womenOnlyInfo({ op: 'nankai', lineName: '南海本線', type: '急行', dest: 'なんば', cars: 8, now: mon });
+      const e = A.womenOnlyInfo({ op: 'toei', lineName: '大江戸線', type: '各駅停車', dest: '都庁前', cars: 8, now: mon });
+      const f = A.womenOnlyInfo({ op: 'jrwest', lineName: 'JR神戸線', type: '普通', dest: '大阪', cars: 7, now: mon });
+      const g = A.womenOnlyInfo({ op: 'keio', lineName: '京王線', type: '特急', dest: '京王八王子', cars: 10, now: '2026-12-21T20:00:00+09:00' });
+      return a?.section === '千葉〜御茶ノ水' && b?.section === '大宮〜東京'
+        && c?.section === '大船〜品川' && d?.section.endsWith('天下茶屋')
+        && e && e.section === '' && f?.section === '大阪〜加古川'
+        && A.womenChipText(g) === '女性専用車 10号車（新宿〜調布）'
+        && A.womenLinkHtml({ op: 'jr', lineName: '横浜線・根岸線', type: '各駅停車', dest: '橋本', cars: 8, now: mon }) === '' ? 'ok' : ''; })()],
     ['toei 笹塚(KO)', A.destNumKeio('笹塚')],
     ['toei 押上', A.destNumToei('押上', 4)],
     ['toei 押上[スカイツリー前]', A.destNumToei('押上[スカイツリー前]', 4)],
