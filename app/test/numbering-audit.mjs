@@ -377,6 +377,13 @@ const report = await page.evaluate(() => {
       const d = A.womenOnlyInfo({ op: 'jr', lineName: '東海道線', type: '普通', dest: '東京', cars: 15, now: mon });
       return a?.label.includes('10号車') && b?.label.includes('1号車')
         && c?.label.includes('3号車') && !d ? 'ok' : ''; })()],
+    ['女性専用車 横浜線8両=なし/横浜線画面の京浜東北10両=3号車/両数不明=なし', (() => {
+      const mon = '2026-12-21T08:00:00+09:00';
+      const a = A.womenOnlyInfo({ op: 'jr', lineName: '横浜線・根岸線', type: '各駅停車', dest: '橋本', cars: 8, now: mon });
+      const b = A.womenOnlyInfo({ op: 'jr', lineName: '横浜線・根岸線', type: '各駅停車', dest: '大船', cars: 8, now: mon });
+      const c = A.womenOnlyInfo({ op: 'jr', lineName: '横浜線・根岸線', type: '各駅停車', dest: '大宮', cars: 10, now: mon });
+      const d = A.womenOnlyInfo({ op: 'jr', lineName: '京浜東北線・根岸線', type: '各駅停車', dest: '大船', cars: 0, now: mon });
+      return !a && !b && c?.label.includes('3号車') && !d ? 'ok' : ''; })()],
     ['女性専用車 JR西環状8両普通=4号車(土曜も)/快速=なし/両数不明=なし', (() => {
       const sat = '2026-12-26T15:00:00+09:00';
       const a = A.womenOnlyInfo({ op: 'jrwest', lineName: '大阪環状線', type: '普通', dest: '大阪', cars: 8, now: sat });
