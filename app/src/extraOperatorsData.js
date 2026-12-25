@@ -137,8 +137,8 @@ export function aoimoriTrains(data){
    raw:r,stopsLoader:null};}).filter(Boolean);}
 
 /* ===== 共通ヘルパー（2026-12-23 全国追加 第2弾） ===== */
-function mkLine(id,name,symbol,color,names,section,codes){
- return{id,name,symbol,color,stations:names.map((n,i)=>
+function mkLine(id,name,symbol,color,names,section,codes,numScope){
+ return{id,name,symbol,color,numScope:numScope||"",stations:names.map((n,i)=>
   [id+i,codes?codes[i]||"":"",n,color,section||name])};}
 function odptStationName(id,map){
  const key=String(id||"").split(".").pop().replace(/-/g,"").toLowerCase();
@@ -417,12 +417,17 @@ const HAKO_COMMON=["湯の川","湯の川温泉","アリーナ前","駒場車庫
  "深堀町","柏木町","杉並町","五稜郭公園前","中央病院前","千代台","堀川町",
  "昭和橋","千歳町","新川町","松風町","函館駅前","市役所前","魚市場通","十字街"];
 export const HAKO_LINES=[
+ /* 記号Y/Dは東京メトロ有楽町線Y等と衝突するため numScope で分ける
+    （駅ナンバリング画像は未収録でテキストバッジ、路線記号は
+     route-icon-data.js の "hakodate:Y"/"hakodate:D" を引く） */
  mkLine("hakodate2","2系統（湯の川〜谷地頭）","Y","#e60012",
   [...HAKO_COMMON,"宝来町","青柳町","谷地頭"],null,
-  [...HAKO_COMMON.map((_,i)=>"DY"+String(i+1).padStart(2,"0")),"Y24","Y25","Y26"]),
+  [...HAKO_COMMON.map((_,i)=>"DY"+String(i+1).padStart(2,"0")),"Y24","Y25","Y26"],
+  "hakodate"),
  mkLine("hakodate5","5系統（湯の川〜函館どつく前）","D","#0068b7",
   [...HAKO_COMMON,"末広町","大町","函館どつく前"],null,
-  [...HAKO_COMMON.map((_,i)=>"DY"+String(i+1).padStart(2,"0")),"D21","D22","D23"])];
+  [...HAKO_COMMON.map((_,i)=>"DY"+String(i+1).padStart(2,"0")),"D21","D22","D23"],
+  "hakodate")];
 const HAKO_DEST={"2-1-1":"谷地頭","2-1-2":"谷地頭","2-1-3":"湯の川",
  "2-1-4":"湯の川","2-1-5":"駒場車庫前","2-23-4":"駒場車庫前",
  "5-1-1":"函館どつく前","5-1-3":"函館駅前","5-1-4":"末広町",

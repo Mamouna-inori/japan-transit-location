@@ -120,7 +120,7 @@ const report = await page.evaluate(() => {
   // 路線記号画像（symbol00）
   const lineSymMissing = {};
   const lineSymMissingByOp = {};
-  for (const op of ['odakyu','keio','jr','toei','sotetsu','seibu','keisei','keikyu','tx','yokohama','metro','tokyu','tobu','jrwest','keihan','kintetsu','meitetsu','jrhokkaido','hankyu','hanshin','nankai','osakametro','jrcentral','jrshikoku','nishitetsu']) {
+  for (const op of ['odakyu','keio','jr','toei','sotetsu','seibu','keisei','keikyu','tx','yokohama','metro','tokyu','tobu','jrwest','keihan','kintetsu','meitetsu','jrhokkaido','hankyu','hanshin','nankai','osakametro','jrcentral','jrshikoku','nishitetsu','enoden','sakura','hakodate']) {
     for (const g of A.operatorLineGroups(op)) for (const l of g.lines) {
       if (!l.symbol) { (lineSymMissing['(記号なし)'] = lineSymMissing['(記号なし)'] || []).push(op + '/' + l.label); continue; }
       if (!(l.numScope ? (A.routeSymbolImg(l.symbol, l.numScope)) : A.extraNumberingImg(l.symbol + '00'))) {
@@ -361,6 +361,23 @@ const report = await page.evaluate(() => {
       const jr = es.find((e) => e.op === 'jr');
       return keihan && nankai && jr && keihan.cluster !== nankai.cluster
         && jr.cluster !== nankai.cluster ? 'ok' : ''; })()],
+    // 路線記号の会社間衝突（函館市電Yが有楽町線Yを上書きした事例）
+    ['路線記号 有楽町線Y≠函館市電Y/D・函館Y24はテキストバッジ', (() => {
+      const metro = A.operatorLineGroups('metro').flatMap((g) => g.lines)
+        .filter((l) => l.label.startsWith('有楽町線'));
+      const hako = A.operatorLineGroups('hakodate').flatMap((g) => g.lines);
+      const jr49 = A.operatorLineGroups('jr').flatMap((g) => g.lines)
+        .find((l) => l.id === '49');
+      const badge = A.numBadgeHtml('Y24', '#e60012', '', 'hakodate');
+      return metro.length === 2 && metro.every((l) => l.symbol === 'Y'
+          && A.routeSymbolImg(l.symbol, l.numScope || '') === window.ROUTE_ICONS.Y)
+        && hako.length === 2 && hako.every((l) => l.numScope === 'hakodate'
+          && A.routeSymbolImg(l.symbol, l.numScope)
+            === window.ROUTE_ICONS['hakodate:' + l.symbol])
+        && window.ROUTE_ICONS.Y !== window.ROUTE_ICONS['hakodate:Y']
+        && jr49?.symbol === 'JL'
+        && A.routeSymbolImg('JL', '') === window.ROUTE_ICONS.JL
+        && !badge.includes('<img') && badge.includes('24') ? 'ok' : ''; })()],
     // 女性専用車バッジ判定（2026-12-21月曜基準。公式情報＋同人誌データ）
     ['女性専用車 小田急平日朝急行新宿行=1号車/各停=なし/土曜=なし', (() => {
       const mon = '2026-12-21T08:00:00+09:00', sat = '2026-12-26T08:00:00+09:00';

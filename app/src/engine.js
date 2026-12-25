@@ -372,7 +372,7 @@ function otherNumberingImg(scope,code){
 function isOtherRegionScope(scope){
  if(!scope)return false;
  if((window.OTHER_NUMBERING||{})[scope])return true;
- return /^(jrwest|jrcentral|jrshikoku|jrhokkaido|osakametro|nishitetsu|hankyu|hanshin|nankai|keihan|keihanna|kintetsu|meitetsu|sanyo|kyoto-subway|kobedentetsu|shibayama)(-|$)/.test(scope);}
+ return /^(jrwest|jrcentral|jrshikoku|jrhokkaido|osakametro|nishitetsu|hankyu|hanshin|nankai|keihan|keihanna|kintetsu|meitetsu|sanyo|kyoto-subway|kobedentetsu|shibayama|hakodate)(-|$)/.test(scope);}
 /* スコープ指定でも画像が引けない場合の救済。
    関東系疑似スコープ（jr-east・metro等）は関東画像で引く。他地域
    スコープでは他社スコープの画像を流用しない（同記号衝突で別会社の
@@ -382,6 +382,10 @@ function scopedNumberingImgFallback(scope,code){
  return "";}
 function routeSymbolImg(symbol,scope=""){
  if(!symbol)return "";
+ /* 同記号が会社間で衝突する路線記号（函館市電Y/Dと東京メトロ
+    有楽町線Y等）は "scope:記号" キーで分ける。無印キーは関東側。 */
+ if(scope&&window.ROUTE_ICONS&&window.ROUTE_ICONS[scope+":"+symbol])
+  return window.ROUTE_ICONS[scope+":"+symbol];
  /* JR東海の路線記号（CA/CB/CC/CD/CE/CF/CG/CI/CJ）はWikimedia Commons
     公式様式素材（route-icon-data.js）を優先する。自前生成の四角
     バッジ（旧__SYM__）は2026-12-21に全削除した。 */
