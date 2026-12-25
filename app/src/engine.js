@@ -606,6 +606,9 @@ function textWidthUnits(str){
    （内部種別名は色・同一判定のため正式名のまま保持する）。 */
 function normalizeTypeName(type){
  const t=String(type||"").trim();
+ /* 種別欠落時の内部コード（東急UNDER_ARC等）が生表示されないよう、
+    英大文字コードは欠落として扱う。S-TRAINは正式な愛称表記。 */
+ if(/^[A-Z][A-Z0-9_ ]*$/.test(t)&&t!=="S-TRAIN")return"";
  return t==="エアポート急行"?"急行":t;}
 function displayTypeName(type){
  const t=normalizeTypeName(type);
@@ -618,14 +621,14 @@ const TYPE_ABBR={"各駅停車":"各停","普通":"普通","快速急行":"快�
  "エアポート急行":"急行","川越特急":"川特","ウィング号":"翼号","イブニング・ウィング":"翼号",
  "スカイライナー":"ﾗｲﾅｰ","モーニングライナー":"ﾗｲﾅｰ","イブニングライナー":"ﾗｲﾅｰ",
  "シティライナー":"ﾗｲﾅｰ","京王ライナー":"ﾗｲﾅｰ","拝島ライナー":"ﾗｲﾅｰ","THライナー":"ﾗｲﾅｰ",
- "Fライナー":"ﾗｲﾅｰ","F快急":"F快急","F急行":"F急行","F特急":"F特急","S-TRAIN":"S-","UNDER ARC":"UA","Mt.TAKAO":"高尾","東葉快速":"東快",
+ "Fライナー":"ﾗｲﾅｰ","F快急":"F快急","F急行":"F急行","F特急":"F特急","S-TRAIN":"S-","Mt.TAKAO":"高尾","東葉快速":"東快",
  "快速":"快速","急行":"急行","準急":"準急","特急":"特急","快特":"快特","臨時":"臨時","回送":"回送",
  "関空特急":"関空","関空・紀州路快速":"関紀","紀州路快速":"紀快","大和路快速":"大快",
  "みやこ路快速":"み快","丹波路快速":"丹快","区間快速急行":"区快","ミュースカイ":"ﾐｭｰ",
  "特別快速":"特快","貸切":"貸切",
  "試運転":"試運","団体":"団体","複数":"複数"};
 function typeAbbrForBand(type){
- const t=String(type||"").trim();
+ const t=normalizeTypeName(type);
  if(!t||t==="undefined"||t==="null")return "";
  if(TYPE_ABBR[t])return TYPE_ABBR[t];
  if(/ライナー$/.test(t))return "ﾗｲﾅｰ";
@@ -724,7 +727,7 @@ function abbrDest(main){
   const i=line.indexOf("・");
   if(i<0)return destAbbrForBand(line);
   const ta=typeAbbrForBand(line.slice(0,i));
-  return (ta?ta+"・":"")+destAbbrForBand(line.slice(i+1));}).join("\n");}
+  return (ta||"－")+"・"+(destAbbrForBand(line.slice(i+1))||"－");}).join("\n");}
 function bandHtml(main,cars,numHtml,prefixHtml){
  const shown=abbrDest(main).split("\n").join("／");
  const longest=textWidthUnits(shown);
@@ -1069,7 +1072,7 @@ const TYPE_STYLE_TABLE={
   "各駅停車":null,"臨時":["#7d3c98","#fff"]},
  tokyu:{"Fライナー":["#7b1fa2","#fff"],"S-TRAIN":["#7a5c00","#fff"],"特急":["#e67e00","#fff"],
   "通勤特急":["#f39800","#fff"],"急行":["#d82116","#fff"],"準急":["#258f16","#fff"],
-  "各駅停車":["#1565c0","#fff"],"UNDER ARC":["#d1355d","#fff"]},
+  "各駅停車":["#1565c0","#fff"]},
  tobu:{"特急":["#d7003a","#fff"],"川越特急":["#7b1fa2","#fff"],"快速急行":["#1565c0","#fff"],
   "急行":["#d82116","#fff"],"区間急行":["#d82116","#fff"],"準急":["#258f16","#fff"],
   "区間準急":["#258f16","#fff"],"普通":["#222222","#fff"],"各駅停車":["#222222","#fff"]},
@@ -6073,7 +6076,7 @@ async function fetchTokyuShForSotetsu(){
    if(idx<-0.5||idx>3.01)continue;
    for(const tr of slot.trains||[]){
     const t={trainNo:String(tr.tid_train_number||""),
-     typeFull:TOKYU_KINDS[tr.kind]||"各駅停車",
+     typeFull:TOKYU_KINDS[tr.kind]||"",
      dest:String(tr.destination||"").replace(/\[.*\]$/,""),
      destId:null,delay:+tr.delay_time||0,
      cars:tr.number_of_cars&&+tr.number_of_cars>0?+tr.number_of_cars:null,
@@ -9358,7 +9361,7 @@ function parseMetroTimetable(json,dirEndName){
 function parseTokyuTimetable(json){
  return (json?.timetable_trains||[]).map(x=>({
   time:String(x.departure_time||"").slice(0,5),
-  type:TOKYU_KINDS[x.kind]||x.kind||"",kindRaw:x.kind||"",dest:x.destination||"",
+  type:TOKYU_KINDS[x.kind]||"",kindRaw:x.kind||"",dest:x.destination||"",
   no:String(x.tid_operation_number||""),platform:String(x.platform||""),
   fromName:x.is_departure?"__START__":""}));}
 function parseHtmlTimetable(json,line,stationName){
@@ -9866,7 +9869,7 @@ async function renderGenDepart(op,keepScroll=true){
     :`${Math.max(1,Math.round(dist))}<span class="suffix"> 駅先</span>`;
    return departRowHtml({key:"g_"+op+"_"+t.key,
     badgeStyle:typeStyleCss(style),
-    typeName:isFLinerTrain(t)?"Fライナー"+genDisplayType(op,line,t):genDisplayType(op,line,t),
+    typeName:isFLinerTrain(t)?"Fライナー"+genDisplayType(op,line,t):(genDisplayType(op,line,t)||"－"),
     typeHtml:isFLinerTrain(t)?flinerLogoHtml("in-badge")+esc(genDisplayType(op,line,t)):"",
     dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
     destNumHtml:genDestNum(op,line,t.dest,t),order:`${i+1}番目の列車`,timeHtml,
@@ -10097,7 +10100,7 @@ function renderGenLocation(op,keepScroll=true){
   const dispType=genDisplayType(op,line,t);
   /* カード帯のFライナー種別略称はFを付けて3文字（F快急／F急行／F特急） */
   const bandType=isFLinerTrain(t)&&dispType?"F"+dispType:dispType;
-  const band=bandHtml(bandType?`${bandType}・${dest}`:dest,t.cars?t.cars+"両":"",
+  const band=bandHtml(`${bandType}・${dest}`,t.cars?t.cars+"両":"",
    genDestNum(op,line,dest,t),isFLinerTrain(t)?flinerLogoHtml("in-band"):"");
   const delay=t.delay?`<span class="delay-bubble">+${t.delay}分</span>`:"";
   const layers=g.slice(1,3).map((x,i)=>
@@ -10109,7 +10112,7 @@ function renderGenLocation(op,keepScroll=true){
    stackGroups[key]=g.map(x=>{const c=genTrainTypeStyle(op,x.t,line);
     return{operator:"gen",genOp:op,code:x.t.key,cls:"",
      style:typeStyleCss(c),numHtml:genDestNum(op,line,x.t.dest,x.t),
-     type:genDisplayType(op,line,x.t),
+     type:genDisplayType(op,line,x.t)||"－",
      typeHtml:isFLinerTrain(x.t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,x.t)):"",
      dest:formalDest(x.t.dest||""),
      sub:`${x.t.cars?x.t.cars+"両 ":""}${x.t.vehicleLabel?x.t.vehicleLabel+" ":""}${genNoDisp(trainOriginOp(x.t,op),x.t.no)}`,delay:x.t.delay||0};});
@@ -10267,7 +10270,7 @@ async function showGenTrainSheet(op,t){
   ||(idx>=stops.patternRange[0]-0.51&&idx<=stops.patternRange[1]+0.51);
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:genTrainSystemLabel(op,t,line),lineColor:segColor,
-   typeHtml:`<span class="type-chip" style="${typeStyleCss(style)}">${isFLinerTrain(t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,t)):esc(genDisplayType(op,line,t)||t.operatorLabel||"－")}</span>`,
+   typeHtml:`<span class="type-chip" style="${typeStyleCss(style)}">${isFLinerTrain(t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,t)):esc(genDisplayType(op,line,t)||"－")}</span>`,
    trainName,no:t.no?genNoDisp(trainOriginOp(t,op),t.no):"",from:t.fromName||"",cars:t.cars||"",
    destNumHtml:genDestNum(op,line,t.dest,t),
    dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),

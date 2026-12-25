@@ -100,6 +100,13 @@ const report = await page.evaluate(() => {
   eq('typeAbbr null', A.typeAbbrForBand(null), '');
   ok('band no un', !A.bandHtml('undefined・新宿', '', '').includes('>un'));
   ok('band jr type', A.bandHtml('特急・成田空港', '', '').includes('特急'));
+  // 東急UNDER_ARC等の種別欠落内部コードは生表示せずダッシュ
+  eq('typeAbbr UNDER_ARC', A.typeAbbrForBand('UNDER_ARC'), '');
+  eq('typeAbbr UNDER ARC', A.typeAbbrForBand('UNDER ARC'), '');
+  eq('display UNDER_ARC', A.displayTypeName('UNDER_ARC'), '');
+  eq('display S-TRAIN keep', A.displayTypeName('S-TRAIN'), 'S-TRAIN');
+  ok('band missing type dash', A.bandHtml('・森林公園', '10両', '').includes('－・森林公'));
+  ok('band no UA', !A.bandHtml('UNDER ARC・森林公園', '10両', '').includes('UA'));
 
   // 2. JR愛称
   eq('nickname', A.jrNicknameLabel({ nickname: '成田エクスプレス', nicknameNo: 27 }), '成田エクスプレス27号');
