@@ -314,6 +314,36 @@ const report = await page.evaluate(() => {
   // 補完: 分割行先・番号一致後の後続列車を誤って消さない
   ok('split dest equiv', A.destsEquivalent('池袋／小手指', '池袋'));
   ok('type equiv s-train', A.typesEquivalent('S-TRAIN', '特急'));
+  // 直通相手詳細のパターン合流: 中間区間（半蔵門線等）の会社も候補に入れ、
+  // 停車駅表が途中区間だけにならないこと（2026-12-26実機指摘）
+  const patNames = (op, t, line) => {
+    const rows = A.patternStopsForTrain(op, t, line);
+    return rows ? rows.map((r) => r.name) : null;
+  };
+  const dtLine = A.genLines('tokyu').find((l) => l.id === 'dt');
+  const dtTobu = patNames('tokyu',
+    { originOp: 'tobu', type: '急行', dest: '中央林間', up: false, posByLine: {} }, dtLine);
+  ok('pattern dt tobu full', dtTobu && dtTobu[0] === '東武動物公園'
+    && dtTobu.includes('竹ノ塚') && dtTobu.includes('錦糸町')
+    && dtTobu[dtTobu.length - 1] === '中央林間');
+  const dtShibuya = patNames('tokyu',
+    { originOp: 'tobu', type: '急行', dest: '渋谷', up: false, posByLine: {} }, dtLine);
+  ok('pattern dt tobu shibuya dest', dtShibuya && dtShibuya.length > 10
+    && dtShibuya[dtShibuya.length - 1] === '渋谷');
+  const skyLine = A.genLines('tobu').find((l) => l.id === 'skytree-hanzomon');
+  const skyDown = patNames('tobu',
+    { originOp: 'tobu', type: '急行', dest: '久喜', up: false, posByLine: {} }, skyLine);
+  ok('pattern sky down full', skyDown && skyDown[0] === '中央林間'
+    && skyDown[skyDown.length - 1] === '東武動物公園');
+  const tyLine = A.genLines('tokyu').find((l) => l.id === 'ty');
+  const tyTojo = patNames('tokyu',
+    { originOp: 'tobu', type: '急行', dest: '元町・中華街', up: false, posByLine: {} }, tyLine);
+  ok('pattern ty tojo full', tyTojo && tyTojo[0] === '森林公園'
+    && tyTojo.includes('志木') && tyTojo[tyTojo.length - 1] === '元町・中華街');
+  const mgLine = A.genLines('tokyu').find((l) => l.id === 'mg');
+  const mgExp = patNames('tokyu',
+    { originOp: 'tokyu', type: '急行', dest: '浦和美園', up: true, posByLine: {} }, mgLine);
+  ok('pattern mg express saitama', mgExp && mgExp[mgExp.length - 1] === '浦和美園');
   return ng;
 });
 // 駅選択: 自社駅のみ + 自動更新再描画でスクロール保持（メトロ）

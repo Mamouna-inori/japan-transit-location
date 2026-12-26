@@ -8215,7 +8215,13 @@ function patternStopsForTrain(op,t,line){
    rows.patternExcludeIdx=new Set(line.stations.map((s,i)=>i)
     .filter(i=>i!==junctionIdx));
    return rows;}}
- const candOps=[...new Set([origin,op])].filter(o=>PATTERN_OPS.has(o));
+ /* 直通画面では中間区間の会社のパターンも合流候補に入れる。
+    入れないと田園都市線画面の東武急行が半蔵門線区間で途切れ、
+    停車駅表が渋谷〜中央林間だけになって次駅も現在位置と無関係になる
+    （2026-12-26実機指摘）。合流自体は境界駅で接する場合だけに限る
+    既存規則で守る。 */
+ const candOps=[...new Set([origin,op,
+  ...(line.partners||[]).map(x=>x.op)])].filter(o=>PATTERN_OPS.has(o));
  let typeKey=patternTypeKey(t.type);
  if(origin==="seibu"){
   const nick=String(t.nickname||"");
@@ -8311,9 +8317,15 @@ function patternStopsForTrain(op,t,line){
     const common=commonIdx.length;
     const inside=lo>=mLo&&hi<=mHi;
     /* 共通駅が核の範囲の内側にある候補は分岐先パターン（京急本線特急に
-       空港線特急を繋ぐ等）なので合流させない。境界駅で接する場合だけ伸ばす */
-    const atBoundary=common===0||commonIdx.every(i=>i===mLo||i===mHi);
-    if(touches&&common<=1&&!inside&&atBoundary){merge(c);grew=true;}}}
+       空港線特急を繋ぐ等）なので合流させない。境界駅で接する場合だけ伸ばす。
+       ただし候補パターンの始終端駅が核の内側にある場合（東上線急行の
+       池袋＝地上終点が副都心線区間の内側に現れる等）は分岐ではなく
+       直通系統の端なので、その共通駅は合流を妨げない。 */
+    const termIdx=[c.p.stops[0],c.p.stops[c.p.stops.length-1]]
+     .map(n=>nameToIdx.get(genNormName(n))).filter(i=>i!=null);
+    const atBoundary=common===0||commonIdx.every(
+     i=>i===mLo||i===mHi||termIdx.includes(i));
+    if(touches&&common<=2&&!inside&&atBoundary){merge(c);grew=true;}}}
   if(chosenIdx.size<2)return null;
   let lo=Math.min(...chosenIdx),hi=Math.max(...chosenIdx);
   const destName=formalDest(String(t.dest||"").split(/[／\n]/)[0]);
@@ -9036,6 +9048,31 @@ async function oimachiKindFix(trains){
    const diff=Math.abs(dep-depEst);
    if(diff<bestDiff){bestDiff=diff;best=e;}}
   if(best&&bestDiff<=12)t.kindRaw=best.kind;}}
+/* 東急田園都市線は在線データ（trackings）の number_of_cars が全列車 "0" で、
+   両数は列車詳細（tracking_detail）でしか取れない（2026-12-26実測:
+   dt 24本全て "0"、詳細は "10"。東横・目黒・新横浜・大井町は在線に両数あり、
+   池上・多摩川・世田谷は詳細も空なのでダッシュのまま推測しない）。
+   詳細で拾った両数は列車番号単位でキャッシュし、次回更新でも引き継ぐ。
+   取得失敗した列車は5分間再試行しない（毎更新で詳細を叩き続けないため）。 */
+const tokyuCarsCache=new Map(); // 日付|列車番号 -> {cars,at}
+function carsCacheDay(){
+ const jst=new Date(Date.now()+9*3600*1000);
+ if(jst.getUTCHours()<4)jst.setUTCDate(jst.getUTCDate()-1);
+ return jst.toISOString().slice(0,10);}
+async function genEnrichTokyuCars(op){
+ const st=genEnsure(op),token=++st.enrichToken;
+ const line=genLine(op);
+ const targets=st.trains.filter(t=>!t.cars&&String(t.raw?.number_of_cars)==="0"
+  &&t.no&&!(tokyuCarsCache.get(carsCacheDay()+"|"+t.no)?.at>Date.now()-5*60*1000
+   &&!tokyuCarsCache.get(carsCacheDay()+"|"+t.no)?.cars));
+ if(!targets.length)return;
+ for(let i=0;i<targets.length;i+=8){
+  await Promise.all(targets.slice(i,i+8).map(async t=>{
+   await genLoadStops(op,t,line).catch(()=>null);
+   tokyuCarsCache.set(carsCacheDay()+"|"+t.no,{cars:t.cars||null,at:Date.now()});}));
+  if(st.enrichToken!==token)return;
+  if(operator===op||(GEN_OPS.includes(operator)
+   &&(genLine(operator).partners||[]).some(x=>x.op===op)))renderAll(true);}}
 async function genFetchTokyu(op){
  const st=genEnsure(op);
  const fetchIds=["ty","mg","sh","dt","om","ik","tm","sg"];
@@ -9056,7 +9093,8 @@ async function genFetchTokyu(op){
       type:TOKYU_KINDS[tr.kind]||"",kindRaw:tr.kind||"",fliner:tr.kind==="F_LINER",
       dest:String(tr.destination||"").replace(/\[.*\]$/,""),
       delay:+tr.delay_time||0,
-      cars:tr.number_of_cars&&+tr.number_of_cars>0?+tr.number_of_cars:null,
+      cars:tr.number_of_cars&&+tr.number_of_cars>0?+tr.number_of_cars
+       :(tokyuCarsCache.get(carsCacheDay()+"|"+String(tr.tid_train_number||""))?.cars||null),
       up:tr.direction==="UP",posByLine:{},raw:tr,operatorLabel:"東急"};
      t.stopsLoader=async()=>{
       const q={line_id:id,
@@ -9084,7 +9122,8 @@ async function genFetchTokyu(op){
  await oimachiKindFix(st.trains).catch(()=>{});
  const failed=results.filter(r=>r.status==="rejected").length;
  st.status=failed?`東急の一部路線の列車位置を取得できませんでした（${failed}路線）`:"";
- st.updated=genClock();}
+ st.updated=genClock();
+ genEnrichTokyuCars(op);}
 /* 東武: 公式在線位置ページをWorkerでJSON化して取得（認証不要・CORSなしのため中継）。
    種別略称（区急・区準・快急・川特等）は正式種別に展開する。 */
 const TOBU_TYPES={"区急":"区間急行","区準":"区間準急","快急":"快速急行","川特":"川越特急",
@@ -9442,6 +9481,25 @@ async function genFetchJrShikoku(op){
  st.trains=genLines(op).flatMap(line=>jrShikokuTrains(line,data));
  st.status="";
  st.updated=data.time?String(data.time).slice(11):genClock();}
+/* どこトレ在線データに両数は無く、列車別時刻表（詳細）でだけ取れる
+   （2026-12-26実測: 鶴見線3両・南武支線2両・日光線3両）。
+   東急と同じく表示中線区の列車だけ非同期で補い、線区＋列車番号で
+   キャッシュして次回更新でも引き継ぐ。失敗時は5分間再試行しない。 */
+const dokoCarsCache=new Map(); // 日付|線区|列車番号 -> {cars,at}
+async function genEnrichDokoCars(op){
+ const st=genEnsure(op),token=++st.enrichToken;
+ const line=genLine(op);
+ const targets=st.trains.filter(t=>!t.cars&&t.no&&t.posByLine[line.id]!=null
+  &&!(dokoCarsCache.get(carsCacheDay()+"|"+line.id+"|"+t.no)?.at>Date.now()-5*60*1000
+   &&!dokoCarsCache.get(carsCacheDay()+"|"+line.id+"|"+t.no)?.cars));
+ if(!targets.length)return;
+ for(let i=0;i<targets.length;i+=8){
+  await Promise.all(targets.slice(i,i+8).map(async t=>{
+   await genLoadStops(op,t,line).catch(()=>null);
+   dokoCarsCache.set(carsCacheDay()+"|"+line.id+"|"+t.no,
+    {cars:t.cars||null,at:Date.now()});}));
+  if(st.enrichToken!==token)return;
+  if(operator===op)renderAll(true);}}
 async function genFetchJrDoko(op){
  const st=genEnsure(op);
  const results=await Promise.all(genLines(op).map(async line=>{
@@ -9449,6 +9507,7 @@ async function genFetchJrDoko(op){
    const trains=jrDokoTrains(line,await genFetchJson(API_BASE+"/jrdoko/trainstatus/"+line.id));
    for(const t of trains){
     if(!t.no)continue;
+    t.cars=dokoCarsCache.get(carsCacheDay()+"|"+line.id+"|"+t.no)?.cars||null;
     /* どこトレ公式列車別時刻表で停車駅・時刻を引けるようにする */
     t.stopsLoader=async()=>{
      const d=await genFetchJson(
@@ -9461,7 +9520,8 @@ async function genFetchJrDoko(op){
       plan:x.plan||"",passing:!!x.passing}));};}
    return trains;}
   catch(e){return[];}}));
- st.trains=results.flat();st.status="";st.updated=genClock();}
+ st.trains=results.flat();st.status="";st.updated=genClock();
+ genEnrichDokoCars(op);}
 async function genFetchHankyu(op){
  const st=genEnsure(op);
  const results=await Promise.all([1,2,3,4,5,6,7,8,9,10].map(async id=>{
