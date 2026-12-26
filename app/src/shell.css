@@ -1000,3 +1000,24 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 #navbar .MuiBottomNavigationAction-root{min-width:0;flex:1 1 0;padding:6px 2px}
 #navbar .MuiBottomNavigationAction-label{font-size:14px;white-space:nowrap}
 #navbar{grid-template-columns:repeat(5,1fr)}
+
+/* デスクトップ2ペインの整合（2026-12-26実環境確認）:
+   会社選択はバス同様2列分全幅にし、走行位置・発車案内を隠す。
+   駅選択・路線選択・もっと見るは右ペインに出るため、左の走行位置と
+   重複する会社・路線変更ボタンは右ペイン側を隠す。 */
+@media(min-width:1024px){
+  #pane-home.active{display:block;grid-column:2/4}
+  body[data-view="home"] #pane-depart,body[data-view="home"] #pane-location{display:none}
+  #pane-home .home-wrap{max-width:1100px;margin:0 auto}
+  #pane-home .home-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+  body[data-view="stations"] #pane-stations .operator-bars,
+  body[data-view="lines"] #pane-lines .operator-bars,
+  body[data-view="more"] #pane-more .operator-bars{display:none}
+}
+/* 地域タブ等の横スクロールでスクロールバーを常時出さない */
+.segmented-scroll{scrollbar-width:none}
+.segmented-scroll::-webkit-scrollbar{display:none}
+@media(min-width:1024px){
+  /* 左（走行位置）と右（発車案内）で会社・路線変更ボタンが重複するため右を隠す */
+  #pane-depart .operator-bars{display:none}
+}

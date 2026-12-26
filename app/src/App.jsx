@@ -651,7 +651,9 @@ export default function App() {
 
       <Snackbar open={!!snack} autoHideDuration={3200} message={snack}
         onClose={() => setSnack('')}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} />
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        sx={{ bottom: isDesktop ? 24 : 'calc(88px + env(safe-area-inset-bottom))',
+          left: isDesktop ? 112 : 16, right: 96 }} />
     </ThemeProvider>
   );
 }

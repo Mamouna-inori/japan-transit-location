@@ -24,7 +24,8 @@ export function Segmented({ options, value, onChange, label, scrollable }) {
     if (el) el.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, [value, scrollable]);
   return (
-    <Box ref={boxRef} sx={{ px: 2, pt: 1, pb: 0, ...(scrollable ? { overflowX: 'auto', scrollbarWidth: 'thin' } : {}) }}>
+    <Box ref={boxRef} className={scrollable ? 'segmented-scroll' : undefined}
+      sx={{ px: 2, pt: 1, pb: 0, ...(scrollable ? { overflowX: 'auto' } : {}) }}>
       {/* DADS「タブ」: Gray-420枠・選択時は上辺6px key-900＋太字（テーマ側で定義） */}
       <ToggleButtonGroup
         exclusive fullWidth={!scrollable} value={value} aria-label={label || '路線'}
@@ -111,7 +112,7 @@ export function SearchBar({ value, placeholder, onInput }) {
 
 export function HomeCards({ cards, current, onPick }) {
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+    <Box className="home-cards" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {cards.map((c) => (
         <Card key={c.id} variant="outlined"
           sx={{ overflow: 'hidden' }}>
@@ -372,7 +373,7 @@ const Html = ({ html, className, style, as: As = 'span' }) => (
 export function DepartCard({
   isOpen, timeHtml, timeStyle, subHtml, order, badgeCls, badgeStyle,
   typeName, typeHtml, destNumHtml, destLines, destSuffix, metaHtml, posHtml,
-  guideHtml, extraHtml, stopsHtml, womenHtml, hasStops = true, onToggle,
+  guideHtml, extraHtml, stopsHtml, womenHtml, hasStops = true, stopsLabel, onToggle,
 }) {
   return (
     <article className={`card depart-card ${isOpen ? 'open' : ''}`}>
@@ -409,7 +410,7 @@ export function DepartCard({
         <>
           <button type="button" className="expand-hint" aria-expanded={isOpen}
             onClick={() => onToggle?.()}>
-            {isOpen ? '停車駅を閉じる ' : '停車駅を見る '}
+            {isOpen ? `${stopsLabel || '停車駅'}を閉じる ` : `${stopsLabel || '停車駅'}を見る `}
             {isOpen
               ? <ExpandLessIcon sx={{ fontSize: 18, verticalAlign: '-4px' }} />
               : <ExpandMoreIcon sx={{ fontSize: 18, verticalAlign: '-4px' }} />}

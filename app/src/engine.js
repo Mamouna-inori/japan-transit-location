@@ -351,7 +351,19 @@ function lineTabForStation(code){
  if(code>="051"&&code<="066")return 2;
  return 1;}
 lineTab=lineTabForStation(sel.station);
-async function api(path){const r=await fetch(API_BASE+path);if(!r.ok)throw new Error("API "+r.status);return r.json();}
+async function api(path){
+ /* 取得が返らないと自動更新・手動更新がキューに溜まって時刻表示が
+    止まったままになるため、15秒で打ち切ってエラーにする */
+ const ctl=new AbortController();
+ const timer=setTimeout(()=>ctl.abort(),15000);
+ try{
+  const r=await fetch(API_BASE+path,{signal:ctl.signal});
+  if(!r.ok)throw new Error("API "+r.status);
+  return await r.json();
+ }catch(e){
+  if(e.name==="AbortError")throw new Error("タイムアウト");
+  throw e;
+ }finally{clearTimeout(timer);}}
 function fmtTime(sec){if(sec==null)return"-";let h=Math.floor(sec/3600);if(h>23)h-=24;
  return String(h).padStart(2,"0")+":"+String(Math.floor(sec%3600/60)).padStart(2,"0");}
 /* HHMM形式の時刻整形。西武は0時台を「 007」のように空白埋めで返すため、
@@ -1435,10 +1447,13 @@ function applyTheme(){
  emitState();}
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change",applyTheme);
 function cycleTheme(){themePref=themePref==="auto"?"light":themePref==="light"?"dark":"auto";
- store.set("theme",themePref);applyTheme();snack("テーマ: "+({auto:"自動",light:"ライト",dark:"ダーク"})[themePref]);}
+ store.set("theme",themePref);applyTheme();
+ if($("pane-more")?.innerHTML.trim())renderMore(true);
+ snack("テーマ: "+({auto:"自動",light:"ライト",dark:"ダーク"})[themePref]);}
 function setAuto(v){autoRefresh=v;store.set("auto",v);
  const sw=$("autoSwitch");if(sw)sw.setAttribute("aria-checked",String(v));
- restartTimer();emitState();}
+ restartTimer();emitState();
+ if($("pane-more")?.innerHTML.trim())renderMore(true);}
 let timer=null;
 function restartTimer(){if(timer){clearInterval(timer);timer=null;}if(autoRefresh)timer=setInterval(()=>refresh(false),30000);}
 /* トップバー/FABのボタンはReact(MUI)側が持つ */
@@ -1776,7 +1791,7 @@ function departRowHtml(o){
   typeName:displayTypeName(o.typeName||""),typeHtml:o.typeHtml||"",destNumHtml:o.destNumHtml||"",
   destLines:String(o.dest||"").split("\n").map(x=>formalDest(x)),destSuffix:o.destSuffix!==false,
   metaHtml:o.metaHtml||"",posHtml:o.posHtml||"",guideHtml:o.guideHtml||"",womenHtml:o.womenHtml||"",
-  extraHtml:isOpen?(o.extraHtml||""):"",hasStops:o.hasStops!==false,
+  extraHtml:isOpen?(o.extraHtml||""):"",hasStops:o.hasStops!==false,stopsLabel:o.stopsLabel||"",
   stopsHtml:isOpen?padTimes(o.stopsHtml??stopsCache.get(o.key)??'<p class="loading loading-inline">停車駅案内を読み込んでいます…</p>'):""},
   ()=>departToggleHandler?.(o.key));}
 /* 行先名→ナンバリング全体引き（直通先終着用）。同名駅は直通相手を優先し、
@@ -2473,7 +2488,7 @@ function renderOdakyuLocation(keepScroll=true){
  const bb=pane.querySelector("#bannerBtn");if(bb)bb.onclick=showStatusDialog;
  if(keepScroll)restoreScroll(pane,scroll);}
 function centerStation(smooth){
- const pane=$("pane-location");
+ const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-station="${sel.station}"]`);
  if(!row)return;
  const target=row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2;
@@ -2846,7 +2861,7 @@ function nearbySelectStations(stations,index){
 function nearbyHtml(){
  const s=nearbyState;
  let body="";
- if(s.status==="loading")body=`<p class="nearby-note">現在地を取得しています…</p>`;
+ if(s.status==="loading")body=`<p class="loading loading-inline" role="status">現在地を取得しています…</p>`;
  else if(s.status==="error")body=`<p class="nearby-note nearby-error">${esc(s.error)}</p>`;
  else if(s.status==="done"){
   const stItems=s.stations.map((st,i)=>{
@@ -2887,7 +2902,8 @@ function nearbyRerender(scrollStartedAt){
  if(scrollStartedAt){
   const pane=$("pane-"+view);
   scrollToNext(pane,"[data-nearby-title]",scrollStartedAt);}}
-async function nearbySearch(){
+async function nearbySearch(){return withBusy("現在地を取得しています…",()=>nearbySearchInner());}
+async function nearbySearchInner(){
  const startedAt=Date.now();
  if(!navigator.geolocation){
   nearbyState={...nearbyState,status:"error",
@@ -4273,7 +4289,7 @@ function busCompanyBadgeHtml(idOrName){
  const full=c?c.name:String(idOrName||"");
  return `<span class="bus-company-badge" title="${esc(full)}">${esc(busCompanyShort(idOrName))}</span>`;}
 let busQuery="",busStop="",busStopCode="",busStopCompany="",busApproach=null,
- busStopHits=null,busLoading=false,busError="",busFailedCompanies=[],
+ busStopHits=null,busLoading=false,busLoadingKind="",busError="",busFailedCompanies=[],
  busToQuery="",busToStop="",busToCode="",busToHits=null;
 let busFavorites=store.get("busFavorites",[]);
 function busFavKey(f){return f.company+"|"+f.stop;}
@@ -4291,9 +4307,10 @@ async function busSearchStops(companyId,q){
   ?{company:companyId,stop:s,code:s}
   :{company:companyId,stop:s.name,code:s.code})
   .filter(h=>busStopMatches(q,h.stop));}
-async function busSearch(q){
+async function busSearch(q){return withBusy("バス停を検索しています…",()=>busSearchInner(q));}
+async function busSearchInner(q){
  const startedAt=Date.now();
- busQuery=q;busLoading=true;busError="";busApproach=null;busStop="";
+ busQuery=q;busLoading=true;busLoadingKind="search";busError="";busApproach=null;busStop="";
  busToStop="";busToHits=null;
  renderBus(true);
  try{
@@ -4307,7 +4324,7 @@ async function busSearch(q){
    a.stop.localeCompare(b.stop,"ja"));
   busStopHits=hits;
  }catch(e){busError="バス停を取得できませんでした。時間をおいて再度お試しください。";busStopHits=[];}
- busLoading=false;renderBus(true);scrollBusHits("busHits",startedAt);}
+ busLoading=false;busLoadingKind="";renderBus(true);scrollBusHits("busHits",startedAt);}
 async function busOpenStop(company,stop,code,toStop,toCode){
  const startedAt=Date.now();
  busStop=stop;busStopCode=code||stop;busStopCompany=company;
@@ -4316,7 +4333,8 @@ async function busOpenStop(company,stop,code,toStop,toCode){
  if(c?.needsTo&&!busToCode){busApproach=null;busToHits=null;renderBus(true);
   /* 次は降車バス停の検索欄。検索結果一覧の下にあるため寄せる */
   scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);return;}
- busLoading=true;busError="";busApproach=null;renderBus(true);
+ busLoading=true;busLoadingKind="approach";busError="";busApproach=null;renderBus(true);
+ const endApproachBusy=beginBusy("バス接近情報を読み込んでいます…");
  /* 接近情報の見出しを先に見せる。取得完了後の再描画で位置が
     ずれる場合があるため、完了時にも寄せ直す（手動スクロール時は除く）。 */
  scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);
@@ -4351,14 +4369,16 @@ async function busOpenStop(company,stop,code,toStop,toCode){
    all.sort((a,b)=>(a.stopsAway??99)-(b.stopsAway??99));
    busApproach=all;}
  }catch(e){busError="接近情報を取得できませんでした。";busApproach=[];}
- busLoading=false;renderBus(true);
+ finally{endApproachBusy();}
+ busLoading=false;busLoadingKind="";renderBus(true);
  scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);}
-async function busSearchTo(q){
+async function busSearchTo(q){return withBusy("降車バス停を検索しています…",()=>busSearchToInner(q));}
+async function busSearchToInner(q){
  const startedAt=Date.now();
- busToQuery=q;busLoading=true;renderBus(true);
+ busToQuery=q;busLoading=true;busLoadingKind="to";renderBus(true);
  try{busToHits=await busSearchStops(busStopCompany,q);}
  catch(e){busError="降車バス停を取得できませんでした。";busToHits=[];}
- busLoading=false;renderBus(true);scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);}
+ busLoading=false;busLoadingKind="";renderBus(true);scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);}
 /* 検索後は検索結果の先頭へスクロール移動する（結果は10件・最上部表示）。
    scrollIntoViewはページ全体も動かし得るため、ペイン内スクロールに統一し
    スクロール保持タイマーとの競合も止める。 */
@@ -4403,13 +4423,17 @@ function renderBus(keepScroll=true){
     placeholder="降車バス停名で検索" aria-label="降車バス停名">
    <button class="chip" data-bus-to-search aria-pressed="true">検索</button>
   </div>
+  ${busLoading&&busLoadingKind==="to"?`<p class="loading loading-inline" role="status">降車バス停を検索しています…</p>`:""}
   ${busToHits==null?"":busToHits.length?
    `<div class="bus-stop-list" id="busToHits">${busToHits.slice(0,10).map((h,i)=>`
      <button class="bus-stop-item" data-bus-to-stop="${i}"><span>${esc(h.stop)}</span></button>`).join("")}</div>`
    :`<p class="empty" id="busToHits">一致する降車バス停がありません。</p>`}`:"";
- const approachHtml=!busStop?"":`
+ const approachHtml=(!busStop||(needsTo&&!busToCode))?"":`
   <p class="section-title bus-approach-title" data-bus-approach-title><span>${esc(busStop)}${busToStop?" → "+esc(busToStop):""} の接近情報</span>
-   <button class="chip bus-fav-toggle" data-bus-fav-toggle aria-pressed="${isFav?"true":"false"}">${isFav?"★ お気に入り登録済み":"☆ お気に入りに追加"}</button></p>
+   <button class="chip bus-fav-toggle" data-bus-fav-toggle aria-pressed="${isFav?"true":"false"}">${isFav?"★ お気に入り登録済み":"☆ お気に入りに追加"}</button>
+   ${needsTo&&busToStop?`<button class="chip" data-bus-to-change>降車を変更</button>`:""}
+   <button class="chip" data-bus-reload>再読み込み</button></p>
+  ${busLoading&&busLoadingKind==="approach"?`<p class="loading loading-inline" role="status">バス接近情報を読み込んでいます…</p>`:""}
   ${busApproach==null?"":busApproach.length?
    `<div class="bus-approach-list">${busApproach.map(b=>`
      <div class="bus-approach-card">
@@ -4439,7 +4463,7 @@ function renderBus(keepScroll=true){
     placeholder="バス停名で検索（例: 渋谷駅前）" aria-label="バス停名">
    <button class="chip" data-bus-search aria-pressed="true">検索</button>
   </div>
-  ${busLoading?`<p class="loading">バス情報を読み込んでいます…</p>`:""}
+  ${busLoading&&busLoadingKind==="search"?`<p class="loading" role="status">バス停を検索しています…</p>`:""}
   ${busError?`<p class="empty">${esc(busError)}</p>`:""}
   ${/* 検索結果は10件に絞って一番上（検索欄の直下）に出す。
        バス接近情報も現在地セクションより上に出し、現在地は下に置く。 */hitsHtml}
@@ -4467,6 +4491,13 @@ function renderBus(keepScroll=true){
  pane.querySelectorAll("[data-bus-fav]").forEach(b=>b.onclick=()=>{
   const f=busFavorites[+b.dataset.busFav];
   if(f)busOpenStop(f.company,f.stop,f.code,f.toStop,f.toCode);});
+ const toChangeBtn=pane.querySelector("[data-bus-to-change]");
+ if(toChangeBtn)toChangeBtn.onclick=()=>{
+  busApproach=null;busToHits=null;busError="";renderBus(true);
+  scrollToNext(pane,"[data-bus-to-title]",Date.now());};
+ const reloadBtn=pane.querySelector("[data-bus-reload]");
+ if(reloadBtn)reloadBtn.onclick=()=>
+  busOpenStop(busStopCompany,busStop,busStopCode,busToStop,busToCode);
  const saveFavs=()=>{store.set("busFavorites",busFavorites);renderBus(true);};
  pane.querySelectorAll("[data-bus-fav-del]").forEach(b=>b.onclick=()=>{
   busFavorites.splice(+b.dataset.busFavDel,1);saveFavs();});
@@ -4691,7 +4722,6 @@ function toeiDepartCards(){
    subHtml:`<span class="train-no">列車番号 ${esc(t.no)}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
    metaHtml:`<span>${t.from?esc(t.from)+"発":""}</span>`,
    guideHtml:guideHtml([
-    t.type==="各駅停車"?nextStopGuide(TOEI_STATIONS["S"+String(21-(stIdx+(t.up?-1:1))).padStart(2,"0")]):"",
     t.from?`${t.from}発です。`:""]),
    womenHtml:womenLinkHtml({op:"toei",lineName:"都営新宿線",type:t.type,dest:t.dest}),
    posHtml:posLineHtml(describePos(
@@ -4712,7 +4742,7 @@ function renderKeioDepart(keepScroll=true){
   :[];
  const cards=String(selK.station).startsWith("S")?toeiDepartCards():keioDepart.map(({t,entry,dia},i)=>{
   const di=(dia||[]).indexOf(entry);
-  const nextStop=di>=0?(dia||[]).slice(di+1).find(e=>e.pa==="1")?.sn?.replace("笹塚","笹塚"):"";
+  const nextStop=di>=0&&(dia||[])[di+1]&&(dia||[])[di+1].pa!=="1"?(dia||[]).slice(di+1).find(e=>e.pa==="1")?.sn?.replace("笹塚","笹塚"):"";
   const typeChange=t.syTr&&t.syTr!==t.sy&&KEIO_TYPES[t.syTr]
    ?`途中で${KEIO_TYPES[t.syTr]}になります。`:"";
   const destNow=keioIkisaki[t.ik]||"",destFinal=keioDest(t);
@@ -4882,7 +4912,7 @@ function renderKeioLocation(keepScroll=true){
  const bb=pane.querySelector("#keioBannerBtn");if(bb)bb.onclick=()=>renderKeioDepart(false);
  if(keepScroll)restoreScroll(pane,scroll);}
 function centerKeioStation(smooth){
- const pane=$("pane-location");
+ const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-kstation="${selK.station}"]`);
  if(!row)return;
  pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
@@ -5542,8 +5572,10 @@ function renderJrDepart(keepScroll=true){
   // 山手線は時刻表が無く発車時刻を組めないため、接近順のみ表示する
   const stIdx=jrStationIdx(),wantUp=selJ.dir==="up",n=scr.stations.length;
   const approaching=jrTrains.filter(t=>t.up===wantUp).map(t=>{
+   /* 外回り(up)は駅添字増加方向、内回りは減少方向。接近距離は
+      進行方向に測る（神田停車中 d=0 が先頭）。 */
    let d=wantUp?stIdx-t.idx:t.idx-stIdx;
-   d=((d%n)+n)%n;if(d===0)d=n;
+   d=((d%n)+n)%n;
    return{t,d};}).sort((a,b)=>a.d-b.d).slice(0,10);
   listHtml=`<p class="empty">山手線は列車位置データに時刻表が含まれないため、<br>発車時刻は表示できません。接近順のみ表示します。</p>
    <div class="depart-list">${approaching.map(({t,d},i)=>{
@@ -5555,10 +5587,16 @@ function renderJrDepart(keepScroll=true){
      timeHtml:d<1?"まもなく":`あと${Math.round(d)}駅`,timeStyle:"font-size:22px",
      subHtml:t.trainNo?`<span class="train-no">列車番号 ${esc(genNoDisp(t.tokyu?"tokyu":"sotetsu",t.trainNo))}</span>`:"",
      metaHtml:`<span>${t.cars?t.cars+"両":""}</span>${jrPeopleHtml(t)}`,
-     posHtml:posLineHtml(describePos(scr.stations.map(x=>x[1]),t.idx,stIdx,t.up)),
-     guideHtml:guideHtml([nextStopGuide(scr.stations[((stIdx+(t.up?-1:1))%n+n)%n]?.[1])]),
+     posHtml:posLineHtml((()=>{const names=scr.stations.map(x=>x[1]);
+       const lo=Math.floor(t.idx),hi=Math.ceil(t.idx);
+       const remain=d<0.51?"まもなく到着":`あと約${Math.max(1,Math.round(d))}駅`;
+       const where=Math.abs(t.idx-lo)<0.01?`${names[lo%n]}駅 停車中`
+        :t.up?`${names[lo%n]}〜${names[hi%n]}間を走行中`
+             :`${names[hi%n]}〜${names[lo%n]}間を走行中`;
+       return `現在 ${where}（${remain}）`;})()),
+     /* 全列車各駅停車のため「次は○○」は全列車同一で情報量が無く出さない */
      womenHtml:womenLinkHtml({op:t.sotetsu?"sotetsu":"jr",lineName:scr.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
-     hasStops:!!(t.carsInfo&&t.carsInfo.length),
+     hasStops:!!(t.carsInfo&&t.carsInfo.length),stopsLabel:"号車別混雑",
      stopsHtml:jrYamanoteStopsHtml(t)});}).join("")}</div>`;
  }else{
   const list=jrDepartList();
@@ -5595,7 +5633,12 @@ function renderJrDepart(keepScroll=true){
      t.preDepart?"夜間停泊中の初電です。":"",
      nextStopGuide((()=>{const st=jrStation();
       const start=st?t.timetable.findIndex(x=>x.stationName?.ja===st[1]):-1;
-      return start>=0?t.timetable.slice(start+1).find(x=>x.pass===0)?.stationName?.ja:"";})()),
+      if(start<0)return"";
+      const after=t.timetable.slice(start+1);
+      /* 隣駅に停まる各停では全列車同一表示になるため、通過駅が
+         ある場合だけ次停車駅を案内する */
+      return after.length&&after[0].pass!==0
+       ?after.find(x=>x.pass===0)?.stationName?.ja:"";})()),
      t.dest&&!scr.stations.some(x=>x[1]===t.dest)?`${t.dest}方面へ直通します。`:"",
      jrNicknameLabel(t)?`${jrNicknameLabel(t)}です。`:""]),
     womenHtml:womenLinkHtml({op:t.sotetsu?"sotetsu":"jr",lineName:scr.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
@@ -5770,7 +5813,7 @@ function renderJrLocation(keepScroll=true){
   if(keepScroll)restoreScroll(pane,scroll);
  }}
 function centerJrStation(smooth){
- const pane=$("pane-location");
+ const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const rows=pane.querySelectorAll(`[data-jstation="${selJ.stationCode}"]`);
  const row=selJ.screen==="68"&&rows.length>1?rows[1]:rows[0];
  if(!row)return;
@@ -6029,7 +6072,6 @@ function renderToeiDepart(keepScroll=true){
    metaHtml:`<span>${t.from?esc(t.from)+"発":""}</span>`,
    posHtml:t.supplement?"":posLineHtml(describePos(l.stations.map(x=>x[1]),t.idx,stIdx,t.up)),
    guideHtml:guideHtml([toeiFinalFlags[i]?"最終列車です。":"",
-    t.type==="各駅停車"?nextStopGuide(l.stations[stIdx+(t.up?-1:1)]?.[1]):"",
     t.dest&&!l.stations.some(x=>x[1]===t.dest)?`${t.dest}方面へ直通します。`:"",
     t.from?`${t.from}発です。`:""]),
    womenHtml:womenLinkHtml({op:"toei",lineName:l.name,type:t.type,dest:t.dest}),
@@ -6103,7 +6145,7 @@ function renderToeiLocation(keepScroll=true){
  pane.querySelectorAll("[data-stack]").forEach(b=>b.onclick=()=>showStackSheet(b.dataset.stack));
  if(keepScroll)restoreScroll(pane,scroll);}
 function centerToeiStation(smooth){
- const pane=$("pane-location");
+ const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-tstation="${selT.station}"]`);
  if(!row)return;
  pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
@@ -6408,7 +6450,8 @@ async function renderSotetsuDepart(keepScroll=true){
    guideHtml:guideHtml([
     nextStopGuide((()=>{const stops=t.sotetsuStops||[];
      const si=stops.findIndex(x=>x.name_ja===stName);
-     return si>=0?stops.slice(si+1).find(x=>x.will_stop)?.name_ja:"";})()),
+     return si>=0&&stops[si+1]&&!stops[si+1].will_stop
+      ?stops.slice(si+1).find(x=>x.will_stop)?.name_ja:"";})()),
     t.dest&&!SOTETSU_LINES.flatMap(x=>x.stations).some(x=>x[2]===t.dest)
      ?`${t.dest}方面へ直通します。`:""]),
    womenHtml:womenLinkHtml({op:"sotetsu",lineName:l.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
@@ -6523,7 +6566,7 @@ function renderSotetsuLocation(keepScroll=true){
  pane.querySelectorAll("[data-stack]").forEach(b=>b.onclick=()=>showStackSheet(b.dataset.stack));
  if(keepScroll)restoreScroll(pane,scroll);}
 function centerSotetsuStation(smooth){
- const pane=$("pane-location");
+ const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-sstation="${selS.station}"]`);
  if(!row)return;
  pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
@@ -10395,7 +10438,8 @@ async function renderGenDepart(op,keepScroll=true){
    const v=genTimeMin(s.time||s.plan);
    if(v!=null&&v<jrNowMin()-2){x._gone=true;changed=true;return;}
    if(!isPattern){x.depTime=s.time||s.plan||"";x.platform=s.platform||"";}
-   const nx=stops.slice(si+1).find(s2=>!s2.passing);
+   const nx=stops[si+1]&&stops[si+1].passing
+    ?stops.slice(si+1).find(s2=>!s2.passing):null;
    if(nx)x.nextStop=nx.name;
    changed=true;}
   else if(stops.length){
@@ -10577,7 +10621,7 @@ function renderGenLocation(op,keepScroll=true){
  if(keepScroll)restoreScroll(pane,scroll);}
 function centerGenStation(smooth){
  const op=operator;if(!GEN_OPS.includes(op))return;
- const st=genEnsure(op),pane=$("pane-location");
+ const st=genEnsure(op),pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-gstation="${CSS.escape(st.sel.station)}"]`);
  if(!row)return;
  pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),
@@ -10767,7 +10811,9 @@ async function refresh(manual){
     直通相手列車を二重に足したりするため直列化する。事業者切替時は
     切り替え先を待たせないよう並行を許す。 */
  if(refreshing&&(!manual||refreshingOp===operator)){
-  refreshQueued=true;return;}
+  refreshQueued=true;
+  if(manual){manualRefreshingUi=true;emitState();}
+  return;}
  const myGen=++refreshSeq;
  refreshing=true;refreshingUi=true;if(manual)manualRefreshingUi=true;emitState();
  const opAtStart=operator;refreshingOp=opAtStart;
