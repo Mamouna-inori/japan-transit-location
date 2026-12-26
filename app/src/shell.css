@@ -660,6 +660,7 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
   font-size:18px;font-weight:700;line-height:1.5;padding:4px 16px;border-radius:8px}
 [data-theme="dark"] .td-cars{background:var(--dads-gray-700);color:#fff}
 .td-dest{display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap}
+.airport-dest-nums{display:inline-flex;gap:4px;align-items:center;flex:none}
 .td-dest h2{font-size:32px;font-weight:700;line-height:1.4;letter-spacing:.02em}
 .td-dest .td-bound{margin-left:.7em}
 .td-dest .num-img{height:40px}

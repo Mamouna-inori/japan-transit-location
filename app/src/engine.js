@@ -641,6 +641,41 @@ function formalDest(name){
   /* 略称の前方一致は一意な場合だけ（相模→相模大野/相模原等の誤展開防止） */
   const pref=t.length>=2?(stations||[]).filter(st=>st.station_name.startsWith(t)):[];
   return pref.length===1?pref[0].station_name:t;}).join("／");}
+/* 空港ターミナル別駅の行先表示（Ogawa指示 2026-12-26）。
+   羽田は第3／第1・第2、成田は空港第2ビル／成田空港に分かれるが、
+   行先としては「羽田空港」「成田空港」にまとめ、ナンバリングは
+   両駅分を並べて出す（例: KK16 KK17 羽田空港行）。
+   停車駅表の駅名・内部照合（formalDest）は実際の駅名のまま変えない。
+   他の空港駅（関西空港・中部国際空港・福岡空港・新千歳空港・大阪空港等）は
+   ターミナル別に駅が分かれていないため対象外。 */
+const AIRPORT_DEST_GROUPS=[
+ {display:"羽田空港",abbr:"羽田空",
+  re:/^羽田空港(?:第[123](?:・第[12])?ターミナル)?$/,
+  codes:{keikyu:["KK16","KK17"],toei:["KK16","KK17"]},
+  colors:{keikyu:"#33c2e4",toei:"#33c2e4"}},
+ {display:"成田空港",abbr:"成田空",
+  re:/^(?:成田空港(?:[（(]成田第1ターミナル[）)])?|空港第2ビル)$/,
+  codes:{keisei:["KS41","KS42"],toei:["KS41","KS42"],jr:["JO36","JO37"]},
+  colors:{keisei:"#0060b0",toei:"#0060b0",jr:"#00bb85"}}];
+function airportDestGroup(name){
+ const t=String(name||"").normalize("NFKC").replace(/[\s　]+/g,"")
+  .replace(/行き$|行$/,"");
+ const formal=formalDest(t).normalize("NFKC");
+ return AIRPORT_DEST_GROUPS.find(g=>g.re.test(t)||g.re.test(formal))||null;}
+/* 行先・始発の表示名。複数行先（／・改行区切り）は各々まとめる */
+function displayDest(name){
+ return String(name||"").split("\n").map(line=>
+  line.split("／").map(part=>{
+   const g=airportDestGroup(part);
+   return g?g.display:formalDest(part);}).join("／")).join("\n");}
+/* 空港行先のナンバリング（両駅分）。opsは優先順の会社ID。
+   該当会社が無ければ登録済みの先頭会社の記号で出す（単独表示に落とさない） */
+function airportDestNumHtml(name,ops){
+ const g=airportDestGroup(name);
+ if(!g)return "";
+ const op=(ops||[]).find(o=>g.codes[o])||Object.keys(g.codes)[0];
+ return `<span class="airport-dest-nums">${g.codes[op]
+  .map(c=>numBadgeHtml(c,g.colors[op]||"#888")).join("")}</span>`;}
 function formalizeGuideText(text){
  let out=String(text||"");
  const pairs=[["江ノ島止まり","片瀬江ノ島止まり"],["江ノ島行き","片瀬江ノ島行き"],["江ノ島行","片瀬江ノ島行"],
@@ -648,7 +683,10 @@ function formalizeGuideText(text){
   ["新百合止まり","新百合ヶ丘止まり"],["新百合行き","新百合ヶ丘行き"],
   ["成城止まり","成城学園前止まり"],["成城行き","成城学園前行き"],
   ["向ヶ丘止まり","向ヶ丘遊園止まり"],["向ヶ丘行き","向ヶ丘遊園行き"],
-  ["湯本止まり","箱根湯本止まり"],["湯本行き","箱根湯本行き"]];
+  ["湯本止まり","箱根湯本止まり"],["湯本行き","箱根湯本行き"],
+  ["羽田空港第１・第２ターミナル","羽田空港"],["羽田空港第1・第2ターミナル","羽田空港"],
+  ["羽田空港第３ターミナル","羽田空港"],["羽田空港第3ターミナル","羽田空港"],
+  ["空港第2ビル","成田空港"]];
  for(const[a,b]of pairs)out=out.split(a).join(b);
  return out;}
 function textWidthUnits(str){
@@ -761,6 +799,8 @@ function halfwidthKana(str){
  "ラ":"ﾗ","リ":"ﾘ","ル":"ﾙ","レ":"ﾚ","ロ":"ﾛ","ワ":"ﾜ","ヲ":"ｦ","ン":"ﾝ","ー":"ｰ","・":"･"};
  return [...String(str||"")].map(c=>map[c]||c).join("");}
 function destAbbrForBand(dest){
+ const air=airportDestGroup(dest);
+ if(air)return air.abbr;
  const formal=formalDest(dest).replace(/方面$/,"");
  if(!formal)return "";
  if(textWidthUnits(formal)<=6)return formal;
@@ -1338,14 +1378,14 @@ function greenCarMetaHtml(t){
    行先ナンバリング＋行先／枠付き停車駅一覧（時刻・停車駅見出し）。
    混雑情報は行先と停車駅案内の間（呼び出し側でこの順に置く）。 */
 function trainSheetHead(o){
- const sub=[o.no?`列車番号：${esc(o.no)}`:"",o.from?`${esc(o.from)}発`:""].filter(Boolean).join("・");
+ const sub=[o.no?`列車番号：${esc(o.no)}`:"",o.from?`${esc(displayDest(o.from))}発`:""].filter(Boolean).join("・");
  return `<div class="sheet-head train-detail-head" style="--sheet-line:${esc(o.lineColor||"#0017c1")}">
   <div class="td-line">${esc(o.line||"")}</div>
   <div class="td-top"><div class="td-type">${o.typeHtml||""}</div>
    <div class="td-id">${o.trainName?`<div class="td-name">${esc(o.trainName)}</div>`:""}
     ${sub?`<div class="td-sub">${sub}</div>`:""}</div>
    ${o.cars?`<span class="td-cars">${esc(o.cars)}両</span>`:""}</div>
-  <div class="td-dest">${o.destNumHtml||""}<h2>${esc(o.dest||"")}${o.destSuffix===false?"":`<span class="td-bound">行</span>`}</h2>
+  <div class="td-dest">${o.destNumHtml||""}<h2>${esc(displayDest(o.dest||""))}${o.destSuffix===false?"":`<span class="td-bound">行</span>`}</h2>
    ${o.delay?`<span class="delay-pill">${esc(o.delay)}分遅れ</span>`:""}</div>
   ${o.metaHtml?`<div class="meta">${o.metaHtml}</div>`:""}
   ${o.womenHtml?`<div class="td-women">${o.womenHtml}</div>`:""}
@@ -1426,7 +1466,7 @@ function showStackSheet(key){
   <div class="sheet-head" style="--sheet-line:var(--line-color)"><div class="row"><h2>同じ位置の列車 ${items.length}本</h2></div>
   <div class="meta">見たい列車を選んでください</div></div>
   <div class="dialog-body" style="padding:8px 0">
-  ${muiHtml("stackList",{items:items.map(it=>({type:displayTypeName(it.type),typeHtml:it.typeHtml||"",dest:formalDest(it.dest),sub:it.sub||"",delay:it.delay||0,cls:it.cls||"",style:it.style||"",numHtml:it.numHtml||""}))},
+  ${muiHtml("stackList",{items:items.map(it=>({type:displayTypeName(it.type),typeHtml:it.typeHtml||"",dest:displayDest(it.dest),sub:it.sub||"",delay:it.delay||0,cls:it.cls||"",style:it.style||"",numHtml:it.numHtml||""}))},
     async(kind,i)=>{
      if(kind!=="pick")return;
      const it=items[i];
@@ -1743,7 +1783,7 @@ function branchGuideText(op,line,stIdx,dir,t,opts){
 function truncationNoticeHtml(lastName,destName){
  const last=formalDest(lastName||""),dest=formalDest(destName||"");
  if(!last||!dest||genNormNameSafe(last)===genNormNameSafe(dest))return"";
- return `<p class="notice">この先は${esc(stripPrefecture(last))}駅到着後に表示されます（${esc(stripPrefecture(dest))}行き）</p>`;}
+ return `<p class="notice">この先は${esc(stripPrefecture(last))}駅到着後に表示されます（${esc(displayDest(dest))}行き）</p>`;}
 function genNormNameSafe(s){return String(s||"").replace(/[\s　・〈〉《》［］\[\]（）()]/g,"").replace(/駅$/,"");}
 function guideText(s){
  const parts=[];
@@ -1799,7 +1839,7 @@ function departRowHtml(o){
  return muiHtml("departCard",{isOpen,timeHtml:padTimes(o.timeHtml||""),timeStyle:o.timeStyle||"",
   subHtml:o.subHtml||"",order:o.order||"",badgeCls:o.badgeCls||"",badgeStyle:o.badgeStyle||"",
   typeName:displayTypeName(o.typeName||""),typeHtml:o.typeHtml||"",destNumHtml:o.destNumHtml||"",
-  destLines:String(o.dest||"").split("\n").map(x=>formalDest(x)),destSuffix:o.destSuffix!==false,
+  destLines:String(o.dest||"").split("\n").map(x=>displayDest(x)),destSuffix:o.destSuffix!==false,
   metaHtml:o.metaHtml||"",posHtml:o.posHtml||"",guideHtml:o.guideHtml||"",womenHtml:o.womenHtml||"",
   extraHtml:isOpen?(o.extraHtml||""):"",hasStops:o.hasStops!==false,stopsLabel:o.stopsLabel||"",
   stopsHtml:isOpen?padTimes(o.stopsHtml??stopsCache.get(o.key)??'<p class="loading loading-inline">停車駅案内を読み込んでいます…</p>'):""},
@@ -1853,6 +1893,8 @@ function throughDestNumHtml(name){
 /* preferLineIds: "op:lineId" 形式で直通先路線を優先する
    （例: 小田急列車の北千住行きは千代田線C18で、日比谷線H22ではない） */
 function globalDestNum(name,preferOps,preferLineIds,ctx){
+ const air=airportDestNumHtml(name,preferOps);
+ if(air)return air;
  let n=formalDest(String(name||"").replace(/(駅|方面|行き|行)$/,""));
  n=DEST_ALIAS[n]||n;
  const key=genNormName(n);if(!key)return"";
@@ -1936,6 +1978,8 @@ function destNumKeio(name){name=formalDest(name);
  if(tc)return numBadgeHtml(tc,TOEI_DARK);
  return globalDestNum(name,["toei","keio"],["toei:3"]);}
 function destNumJr(name,scr,lineColor,train){
+ const air=airportDestNumHtml(name,["jr"]);
+ if(air)return air;
  /* 小田急式の略称展開（大野→相模大野、湯本→箱根湯本）をJR行先に
     適用しない。画面内・JRマスタに実在する駅名はそのまま照合する。 */
  const raw=stripPrefecture(String(name||"").trim()).replace(/[\s　]+/g,"").replace(/行き$|行$/,"");
@@ -2161,7 +2205,10 @@ function sotetsuStationNum(name,id,routeDestId,hint,opts){
 function sotetsuStationNumHtml(name,id,routeDestId,hint,opts){
  const r=sotetsuStationNum(name,id,routeDestId,hint,opts);
  return r?numBadgeHtml(r.code,r.color,"",r.numScope||""):"";}
-function destNumToei(name,lineId){name=formalDest(name);
+function destNumToei(name,lineId){
+ const air=airportDestNumHtml(name,["toei"]);
+ if(air)return air;
+ name=formalDest(name);
  const norm=normStationName;
  const n=norm(name);
  const lines=[...TOEI_LINES].sort((a,b)=>(b.id===lineId)-(a.id===lineId));
@@ -5657,7 +5704,7 @@ function renderJrDepart(keepScroll=true){
          ある場合だけ次停車駅を案内する */
       return after.length&&after[0].pass!==0
        ?after.find(x=>x.pass===0)?.stationName?.ja:"";})()),
-     t.dest&&!scr.stations.some(x=>x[1]===t.dest)?`${t.dest}方面へ直通します。`:"",
+     t.dest&&!scr.stations.some(x=>x[1]===t.dest)?`${displayDest(t.dest)}方面へ直通します。`:"",
      jrNicknameLabel(t)?`${jrNicknameLabel(t)}です。`:""]),
     womenHtml:womenLinkHtml({op:t.sotetsu?"sotetsu":"jr",lineName:scr.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
     stopsHtml:jrStopsHtml(t)});}).join("")}
@@ -6090,7 +6137,7 @@ function renderToeiDepart(keepScroll=true){
    metaHtml:`<span>${t.from?esc(t.from)+"発":""}</span>`,
    posHtml:t.supplement?"":posLineHtml(describePos(l.stations.map(x=>x[1]),t.idx,stIdx,t.up)),
    guideHtml:guideHtml([toeiFinalFlags[i]?"最終列車です。":"",
-    t.dest&&!l.stations.some(x=>x[1]===t.dest)?`${t.dest}方面へ直通します。`:"",
+    t.dest&&!l.stations.some(x=>x[1]===t.dest)?`${displayDest(t.dest)}方面へ直通します。`:"",
     t.from?`${t.from}発です。`:""]),
    womenHtml:womenLinkHtml({op:"toei",lineName:l.name,type:t.type,dest:t.dest}),
     hasStops:false});}).join("");
@@ -6471,7 +6518,7 @@ async function renderSotetsuDepart(keepScroll=true){
      return si>=0&&stops[si+1]&&!stops[si+1].will_stop
       ?stops.slice(si+1).find(x=>x.will_stop)?.name_ja:"";})()),
     t.dest&&!SOTETSU_LINES.flatMap(x=>x.stations).some(x=>x[2]===t.dest)
-     ?`${t.dest}方面へ直通します。`:""]),
+     ?`${displayDest(t.dest)}方面へ直通します。`:""]),
    womenHtml:womenLinkHtml({op:"sotetsu",lineName:l.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
    hasStops:!!(t.sotetsuStops&&t.sotetsuStops.length),
    stopsHtml:sotetsuStopsHtml(t)});}).join("");
@@ -7623,7 +7670,7 @@ function genLine(op){const st=genEnsure(op);return genLines(op).find(l=>l.id===s
 function genStation(op,line){const st=genEnsure(op);line=line||genLine(op);
  return line.stations.find(s=>s[0]===st.sel.station)||line.stations[0];}
 function genDirLabel(op,dir,line){line=line||genLine(op);
- return dir==="up"?line.stations[0][2]+"方面":line.stations[line.stations.length-1][2]+"方面";}
+ return displayDest(dir==="up"?line.stations[0][2]:line.stations[line.stations.length-1][2])+"方面";}
 function genNumHtml(st,line,cls=""){
  return st&&st[1]?numBadgeHtml(st[1],st[3]||(line?line.color:"#888"),cls,
   st[5]||(line?line.numScope||"":"")):"";}
@@ -7866,6 +7913,14 @@ function routeNumberingForStops(stops,ctx={}){
    seqOp:best.seq.op,seqLineId:best.seq.lineId,seqName:best.seq.name,
    matched:best.matched,score:best.local};});}
 function genDestNum(op,line,dest,t){
+ const air=airportDestNumHtml(dest,[trainOriginOp(t,op),op]);
+ if(air)return air;
+ /* 行先不明で方面表示（羽田空港方面等）に落ちる列車も、表示行先と
+    同じく両駅分のナンバリングを出す */
+ if(!dest&&line&&line.stations&&line.stations.length&&t){
+  const end=t.up?line.stations[0]:line.stations[line.stations.length-1];
+  const airEnd=airportDestNumHtml(end[2],[trainOriginOp(t,op),op]);
+  if(airEnd)return airEnd;}
  const formal=formalDest(dest);
  const n=genNormName(formal);if(!n)return"";
  /* 日吉止まりはMG13（東横線経由TY13を除く）。新横浜・相鉄直通列車の
@@ -10924,7 +10979,7 @@ window.__trainApp={
  setView,showHome,showLines,setOperator,refresh,cycleTheme,setAuto,navigateThrough,setLang,
  audit:{transferEntries,transferKey,extraNumberingImg,numBadgeHtml,sectionTitleHtml,
   destNumOdakyu,destNumKeio,destNumJr,destNumToei,destNumSotetsu,genDestNum,sectionNumHtml,sotetsuStationNum,sotetsuStationNumHtml,sotetsuRouteHint,globalDestNum,
-  operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,formalDest,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
+  operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
   patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,

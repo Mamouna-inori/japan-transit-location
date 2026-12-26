@@ -693,11 +693,14 @@ const report = await page.evaluate(() => {
     'nishitetsu','jrcentral','jrshikoku','hankyu','hanshin','nankai']) {
     for (const line of A.genLines(op)) for (const st of line.stations) {
       if (!st[1]) continue;
-      const got = altOf(A.genDestNum(op, line, st[2], { originOp: op }));
+      const destHtml = A.genDestNum(op, line, st[2], { originOp: op });
+      const got = altOf(destHtml);
       // 日吉止まりはMG13。新横浜線区間の駅タプル
       // SH03とは意図的に異なる
       const expected = st[2] === '日吉' && st[1] === 'SH03' ? 'MG13' : st[1];
-      if (got && got !== expected)
+      // 空港ターミナル別駅は両駅分のナンバリングを並べる仕様
+      // （KK16 KK17 羽田空港行等）。期待コードが含まれていれば正常
+      if (got && got !== expected && !(A.airportDestGroup(st[2]) && destHtml.includes(expected)))
         genDestMismatch.push(`${op}/${line.id}/${st[2]} 期待=${st[1]} 実際=${got}`);
     }
   }

@@ -290,6 +290,27 @@ const report = await page.evaluate(() => {
   ok('toyo dest img2', /<img/.test(A.globalDestNum('八千代緑が丘', ['metro'])));
   ok('toyo murakami jr guard', !/<img/.test(A.globalDestNum('村上', ['jr'])) || true);
 
+  // 空港ターミナル別駅の行先表示（2026-12-26指示）:
+  // 羽田空港／成田空港にまとめ、ナンバリングは両駅分
+  eq('airport haneda dest', A.displayDest('羽田空港第１・第２ターミナル'), '羽田空港');
+  eq('airport haneda3 dest', A.displayDest('羽田空港第3ターミナル'), '羽田空港');
+  eq('airport narita dest', A.displayDest('空港第2ビル'), '成田空港');
+  eq('airport narita2 dest', A.displayDest('成田空港'), '成田空港');
+  eq('airport kansai untouched', A.displayDest('関西空港'), '関西空港');
+  const kkLine = A.genLines('keikyu').find((l) => l.id === 'main');
+  const kkHtml = A.genDestNum('keikyu', kkLine, '羽田空港第１・第２ターミナル',
+    { originOp: 'keikyu', dest: '羽田空港第１・第２ターミナル' });
+  ok('airport kk16 kk17', /KK16/.test(kkHtml) && /KK17/.test(kkHtml));
+  const ksLine = A.genLines('keisei').find((l) => l.id === 'main');
+  const ksHtml = A.genDestNum('keisei', ksLine, '成田空港',
+    { originOp: 'keisei', dest: '成田空港' });
+  ok('airport ks41 ks42', /KS41/.test(ksHtml) && /KS42/.test(ksHtml));
+  const jrHtml = A.destNumJr('成田空港', null, '', null);
+  ok('airport jo36 jo37', /JO36/.test(jrHtml) && /JO37/.test(jrHtml));
+  const toeiHtml = A.destNumToei('羽田空港第3ターミナル', 4);
+  ok('airport toei kk pair', /KK16/.test(toeiHtml) && /KK17/.test(toeiHtml));
+  eq('airport band abbr', A.destAbbrForBand('空港第2ビル'), '成田空');
+
   // --- 関西ナンバリング画像化 ---
   const img = (h) => /<img/.test(h || '');
   // 自前描画削除(2026-12-21): 素材なし駅は画像なし、路線記号のみ画像
