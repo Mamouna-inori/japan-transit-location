@@ -166,12 +166,16 @@ function muiHtml(type,props,cb){
    自動更新のinnerHTML差し替えは、タッチ/慣性スクロール中に行うと
    スクロールが止まったり位置が跳んだりする。操作中は描画を保留し、
    操作が終わってからまとめて描画する。 */
-let lastScrollAt=0,lastTouchAt=0,pendingRender=null,pendingRenderTimer=null;
+let lastScrollAt=0,lastTouchAt=0,lastManualScrollAt=0,
+ pendingRender=null,pendingRenderTimer=null;
 function markScrolling(){lastScrollAt=Date.now();}
 function markTouch(){lastScrollAt=Date.now();lastTouchAt=Date.now();}
+/* 手動スクロールはtouchmove/wheelだけを数える。タップ（位置情報の
+   許可ボタン等）まで数えると、自動スクロールが誤って止まっていた。 */
+function markManualScroll(){markTouch();lastManualScrollAt=Date.now();}
 document.addEventListener("touchstart",markTouch,{passive:true,capture:true});
-document.addEventListener("touchmove",markTouch,{passive:true,capture:true});
-document.addEventListener("wheel",markTouch,{passive:true,capture:true});
+document.addEventListener("touchmove",markManualScroll,{passive:true,capture:true});
+document.addEventListener("wheel",markManualScroll,{passive:true,capture:true});
 document.addEventListener("scroll",e=>{
  if(e.target&&e.target.classList&&e.target.classList.contains("pane"))markScrolling();
 },{passive:true,capture:true});
@@ -199,6 +203,7 @@ function paneScrollCapture(pane,keep){
  return pane.scrollTop;}
 function paneScrollRestore(pane,top){
  if(pane&&top>0)restoreScroll(pane,top);}
+window.__cancelPaneScrollRestore=pane=>cancelPaneScrollRestore(pane);
 function cancelPaneScrollRestore(pane){
  if(!pane)return;
  pane._restoreSeq=(pane._restoreSeq||0)+1;
@@ -210,12 +215,14 @@ function cancelPaneScrollRestore(pane){
 function reducedMotion(){return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;}
 function scrollToNext(pane,selector,startedAt){
  if(!pane||!selector)return;
- if(startedAt&&lastTouchAt>startedAt+80)return;
+ if(startedAt&&lastManualScrollAt>startedAt+80)return;
  requestAnimationFrame(()=>requestAnimationFrame(()=>{
-  if(startedAt&&lastTouchAt>startedAt+80)return;
+  if(startedAt&&lastManualScrollAt>startedAt+80)return;
   const el=pane.querySelector(selector);if(!el)return;
   const pr=pane.getBoundingClientRect(),er=el.getBoundingClientRect();
-  if(er.top>=pr.top+4&&er.top<pr.bottom-80)return;
+  /* 見出しだけ見えて次に押すボタンが画面下に隠れている場合は寄せる。
+     見出しの下に十分な表示領域がある場合だけ動かさない。 */
+  if(er.top>=pr.top+4&&er.bottom<pr.bottom-200)return;
   const reduce=reducedMotion();
   /* 保持用スペーサーを外すと高さが縮んでscrollTopがクランプされるため、
      目標位置は外す前に計算する */
@@ -1462,7 +1469,7 @@ window.addEventListener("popstate",async(e)=>{
 function setView(v){
  const prevView=view;
  if((v==="stations"||v==="lines")&&(view==="depart"||view==="location"))returnView=view;
- view=v;document.body.dataset.view=v;
+ view=v;document.body.dataset.view=v;updateAppBar();
  ["depart","location","stations","more","home","lines","bus"].forEach(x=>$("pane-"+x)?.classList.toggle("active",x===v));
  renderNav();
  if(v==="location"&&prevView!=="location")requestAnimationFrame(()=>{resolveTrainCardOverlap($("pane-location"));GEN_OPS.includes(operator)?centerGenStation(false):operator==="keio"?centerKeioStation(false):operator==="jr"?centerJrStation(false):operator==="toei"?centerToeiStation(false):operator==="sotetsu"?centerSotetsuStation(false):centerStation(false);});
@@ -2666,31 +2673,31 @@ function stationIndexByName(){
   if(!map.has(k))map.set(k,[]);map.get(k).push(entry);};
  for(const st of stations||[]){
   if(st.line_code>3)continue;
-  add(st.station_name,{op:"odakyu",label:st.station_name,short:"小田急",
+  add(st.station_name,{op:"odakyu",lineId:st.line_code===2?"tama":st.line_code===3?"enoshima":"odawara",label:st.station_name,short:"小田急",
    lineName:st.line_code===2?"小田急多摩線":st.line_code===3?"小田急江ノ島線":"小田急小田原線",
    color:"#1484c9",numHtml:odakyuNumHtml(st),
    go:[st.station_code,defaultDirection(st.station_code)]});}
  for(const l of KEIO_LINES)for(const code of l.stations){
   const st=keioStation(code);if(!st)continue;
-  add(st.name,{op:"keio",label:st.name,short:"京王",lineName:"京王"+l.name,
+  add(st.name,{op:"keio",lineId:l.id,label:st.name,short:"京王",lineName:"京王"+l.name,
    color:"#e6007e",numHtml:numBadgeHtml(keioNumberingCode(code),"#e6007e"),
    go:[code,"down"]});}
  for(const [screen,scr] of Object.entries(JR_SCREENS||{}))
   for(const st of scr.stations||[])
-   add(st[1],{op:"jr",label:st[1],short:"JR",lineName:scr.name||"",
+   add(st[1],{op:"jr",lineId:screen,label:st[1],short:"JR",lineName:scr.name||"",
     color:"#"+(scr.color||"009e60"),numHtml:jrStationNumHtml(st,scr),
     go:[screen,st[2],"down"]});
  for(const l of TOEI_LINES)for(const st of l.stations)
-  add(st[1],{op:"toei",label:st[1],short:"都営",lineName:"都営"+l.name,
+  add(st[1],{op:"toei",lineId:l.id,label:st[1],short:"都営",lineName:"都営"+l.name,
    color:l.color,numHtml:numBadgeHtml(st[0],l.color),go:[l.id,st[0],"down"]});
  for(const l of SOTETSU_LINES){if(l.id===3)continue;
   for(const st of l.stations)
-   add(st[2],{op:"sotetsu",label:st[2],short:"相鉄",lineName:l.name,
+   add(st[2],{op:"sotetsu",lineId:l.id,label:st[2],short:"相鉄",lineName:l.name,
     color:l.color,numHtml:numBadgeHtml(st[1],l.color),go:[l.id,st[0],"down"]});}
  for(const op of GEN_OPS){
   let lines=[];try{lines=genLines(op)||[];}catch(e){continue;}
   for(const l of lines)for(const st of l.stations||[])
-   add(st[2],{op,label:st[2],short:GEN_META[op].short,
+   add(st[2],{op,lineId:l.id,label:st[2],short:GEN_META[op].short,
     lineName:genLineDispName(op,l),seg:st[4]||genLineDispName(op,l),color:l.color,
     numHtml:genNumHtml(st,l),go:[l.id,st[0],"down"]});}
  return map;}
@@ -2717,47 +2724,99 @@ function nearbyLineCore(s){
  return nearbyNormLine(s)
   .replace(/^(JR|小田急|京王|東急|西武|東武|京成|京急|東京メトロ|都営|相鉄|阪急|阪神|南海|京阪|近鉄|名鉄|Osaka Metro|横浜市営|埼玉高速)/,"")
   .replace(/[・\s]/g,"");}
-function nearbyMatchStation(st,index){
- const cands=index.get(normStationName(st.name))||[];
- if(!cands.length)return null;
+function nearbyCandidateScore(st,c){
  const core=nearbyLineCore;
- let best=null,bestScore=-1;
+ let score=0;
+ for(const rawHl of st.lines||[]){
+  const hl=nearbyNormLine(rawHl);
+  for(const target of [c.lineName,c.seg]){
+   if(!target)continue;
+   if(hl===target)score=Math.max(score,50);
+   else if(core(hl)&&core(hl)===core(target))score=Math.max(score,45);
+   else if(core(hl)&&core(target)&&
+     (core(target).includes(core(hl))||core(hl).includes(core(target))))
+    score=Math.max(score,35);}
+  if(c.short&&hl.includes(c.short))score=Math.max(score,20);}
+ /* 区間の自社画面を直通相手画面より優先する（例: 東急田園都市線の駅は
+    半蔵門線直通画面ではなく田園都市線画面へ） */
+ if(score>0&&core(c.seg)&&core(c.lineName).startsWith(core(c.seg)))score+=10;
+ return score;}
+/* 近い駅の路線表示名。区間名（実際の乗り入れ路線）を会社名付きで出す。
+   例: 町田は「JR横浜線・根岸線」と「小田急小田原線」の2つ。 */
+function nearbyLineLabel(c){
+ const seg=nearbyNormLine(c.seg||c.lineName);
+ if(!seg)return c.lineName||"";
+ if(c.short&&seg.startsWith(c.short))return seg;
+ if(/^(JR|東京メトロ|つくばエクスプレス|Osaka Metro|埼玉高速|横浜市営)/.test(seg))
+  return seg;
+ return (c.short||"")+seg;}
+/* 複数路線が乗り入れる駅は、乗り入れ路線すべてを候補として返す。
+   取得元の路線欄が1路線分しか無くても（例: 町田が横浜線・根岸線
+   だけ）、同名駅の他路線を補って選択できるようにする。
+   同名別駅は同名分離表のクラスタと地域で分け、判別できない場合は
+   推測で開かない。直通画面違いの同一区間は1候補にまとめる。 */
+function nearbyMatchStations(st,index){
+ const group=transferKey(st.name);
+ const pool=[];
+ for(const cands of index.values())
+  for(const c of cands)
+   if(transferKey(c.label)===group)pool.push(c);
+ if(!pool.length)return [];
+ const scored=pool.map(c=>({c,score:nearbyCandidateScore(st,c)}));
+ const bestScore=Math.max(...scored.map(x=>x.score));
+ let anchor=null;
+ if(bestScore>0)
+  anchor=scored.filter(x=>x.score===bestScore).map(x=>x.c)
+   .find(c=>nearbyLineCore(c.seg)&&
+     nearbyLineCore(c.lineName).startsWith(nearbyLineCore(c.seg)))
+   ||scored.find(x=>x.score===bestScore).c;
+ let cands;
+ if(anchor){
+  const cluster=homonymClusterOf(group,anchor.op,String(anchor.lineId||""),
+   anchor.lineName);
+  cands=pool.filter(c=>
+   homonymClusterOf(group,c.op,String(c.lineId||""),c.lineName)===cluster
+   &&regionCompatible(c.op,anchor.op));}
+ else{
+  /* 路線情報が無い駅（OSM補完でoperator未記載等）は、同名別駅の
+     分離対象でなく、地域も大きく離れていなければ同一駅とみなす。
+     例: すずかけ台は直通画面違いの同一区間だけなので1候補になる。
+     分離対象の同名駅は、どの駅か判別できないため開かない。 */
+  if(HOMONYM_SPLITS[group])return [];
+  const regions=new Set(pool.map(c=>opRegion(c.op)));
+  if([...regions].some(r=>!regionCompatible(r==="kanto"?"jr":r==="kansai"?"jrwest"
+    :r==="chubu"?"jrcentral":r==="tohoku"?"jrdoko":r==="hokkaido"?"jrhokkaido"
+    :r==="shikoku"?"jrshikoku":"nishitetsu",pool[0].op)))return [];
+  cands=pool;}
+ /* 区間（実際の乗り入れ路線）ごとに1候補。自社画面・取得元と
+    一致する画面を優先し、直通表記の画面は後回しにする。 */
+ const bySeg=new Map();
  for(const c of cands){
-  let score=0;
-  for(const rawHl of st.lines||[]){
-   const hl=nearbyNormLine(rawHl);
-   for(const target of [c.lineName,c.seg]){
-    if(!target)continue;
-    if(hl===target)score=Math.max(score,50);
-    else if(core(hl)&&core(hl)===core(target))score=Math.max(score,45);
-    else if(core(hl)&&core(target)&&
-      (core(target).includes(core(hl))||core(hl).includes(core(target))))
-     score=Math.max(score,35);}
-   if(c.short&&hl.includes(c.short))score=Math.max(score,20);}
-  /* 区間の自社画面を直通相手画面より優先する（例: 東急田園都市線の駅は
-     半蔵門線直通画面ではなく田園都市線画面へ） */
-  if(score>0&&core(c.seg)&&core(c.lineName).startsWith(core(c.seg)))score+=10;
-  if(score>bestScore){bestScore=score;best=c;}}
- if(bestScore>0)return best;
- /* 路線情報が無い駅（OSM補完でoperator未記載等）は、候補が
-    直通画面違いの同一区間駅だけなら同一駅とみなして開く。
-    例: すずかけ台は東急田園都市線画面・半蔵門線直通画面・
-    スカイツリーライン直通画面の3候補とも区間は田園都市線。
-    区間が複数に分かれる同名駅は推測で開かない。 */
- const segKeys=new Set(cands.map(c=>core(c.seg||c.lineName)).filter(Boolean));
- if(segKeys.size===1){
-  const segKey=[...segKeys][0];
-  return cands.find(c=>c.short&&nearbyNormLine(c.seg).startsWith(c.short))
-   ||cands.find(c=>core(c.lineName).startsWith(segKey))
-   ||cands[0];}
- /* 同名駅が複数社にあり路線でも判別できない場合は推測で開かない */
- if(new Set(cands.map(c=>c.op)).size>1)return null;
- return best;}
+  const key=nearbyLineCore(c.seg||c.lineName);
+  if(!key)continue;
+  const rank=(nearbyCandidateScore(st,c))*2
+   +(nearbyLineCore(c.seg)&&
+     nearbyLineCore(c.lineName).startsWith(nearbyLineCore(c.seg))?5:0)
+   -(/直通/.test(c.lineName)?3:0)
+   -Math.min(2,(c.lineName||"").length/40);
+  const prev=bySeg.get(key);
+  if(!prev||rank>prev.rank)bySeg.set(key,{c,rank});}
+ let options=[...bySeg.values()].map(x=>x.c);
+ /* 特急列車名の画面は路線ではないため、他に路線候補がある場合は出さない */
+ const nonLimited=options.filter(c=>
+  !/^(成田エクスプレス|踊り子|湘南$|あずさ|かいじ|ひたち|ときわ|あかぎ|草津)/.test(c.seg||""));
+ if(nonLimited.length)options=nonLimited;
+ /* 取得元の路線と一致する候補を先に、残りは台帳順 */
+ options.sort((a,b)=>nearbyCandidateScore(st,b)-nearbyCandidateScore(st,a));
+ return options;}
+function nearbyMatchStation(st,index){
+ return nearbyMatchStations(st,index)[0]||null;}
 /* 近い駅は合計5駅、同一路線は2駅まで。同一路線判定は照合できた
    区間（直通表記の画面名ではなく実際の区間。例: つくし野の
    「東急田園都市線（半蔵門線・東武線直通）」も田園都市線として数える）。
-   複数路線乗り入れ駅は照合できた路線でのみ数える。候補が同一路線
-   しか無い等で5駅に満たない場合は、残りを近い順に補って5駅出す。 */
+   複数路線乗り入れ駅は乗り入れ路線すべてで数える（表示される路線が
+   どれも2駅以内に収まるようにする）。候補が同一路線しか無い等で
+   5駅に満たない場合は、残りを近い順に補って5駅出す。 */
 function nearbySelectStations(stations,index){
  const byName=new Map();
  for(const st of stations){
@@ -2767,15 +2826,17 @@ function nearbySelectStations(stations,index){
    if(!prev.lines.includes(l))prev.lines.push(l);}
  const matched=[...byName.values()]
   .sort((a,b)=>a.distance-b.distance)
-  .map(st=>({st,m:nearbyMatchStation(st,index)}));
- const lineKey=({st,m})=>m?nearbyLineCore(m.seg||m.lineName)
-  :(st.lines&&st.lines[0]?nearbyLineCore(st.lines[0]):"駅名:"+st.name);
+  .map(st=>({st,m:nearbyMatchStations(st,index)}));
+ const lineKeys=({st,m})=>m.length
+  ?[...new Set(m.map(c=>nearbyLineCore(c.seg||c.lineName)).filter(Boolean))]
+  :[st.lines&&st.lines[0]?nearbyLineCore(st.lines[0]):"駅名:"+st.name];
  const picked=[],counts=new Map();
  for(const it of matched){
   if(picked.length>=5)break;
-  const k=lineKey(it);
-  if((counts.get(k)||0)>=2)continue;
-  counts.set(k,(counts.get(k)||0)+1);picked.push(it);}
+  const keys=lineKeys(it);
+  if(keys.some(k=>(counts.get(k)||0)>=2))continue;
+  for(const k of keys)counts.set(k,(counts.get(k)||0)+1);
+  picked.push(it);}
  if(picked.length<5)
   for(const it of matched){
    if(picked.length>=5)break;
@@ -2789,18 +2850,15 @@ function nearbyHtml(){
  else if(s.status==="error")body=`<p class="nearby-note nearby-error">${esc(s.error)}</p>`;
  else if(s.status==="done"){
   const stItems=s.stations.map((st,i)=>{
-   const m=nearbyMatched[i];
-   /* 会社名だけの欄（東京急行電鉄等）は照合できた路線名で出す */
-   const dispLines=(st.lines||[]).map(raw=>{
-    const hl=nearbyNormLine(raw);
-    if(m&&hl===m.short&&m.lineName)
-     return m.lineName.startsWith(m.short)?m.lineName:m.short+m.lineName;
-    return hl;});
-   /* 路線情報が無い駅は照合できた区間名で出す */
-   if(m&&!dispLines.filter(Boolean).length&&m.seg)
-    dispLines.push(nearbyNormLine(m.seg));
-   const sub=[...new Set(dispLines.filter(Boolean))].join("・")+(m?"":"（対応画面なし）");
-   return `<button class="nearby-item" data-nearby-station="${i}"${m?"":" disabled"}>
+   const options=nearbyMatched[i]||[];
+   /* 乗り入れ路線すべてを出す。取得元の路線欄が1路線分しか無い駅
+      （町田の横浜線・根岸線だけ等）でも他路線を併記する。
+      照合できない駅だけ取得元の路線名＋対応画面なしで出す。 */
+   const dispLines=options.length?options.map(nearbyLineLabel)
+    :(st.lines||[]).map(raw=>nearbyNormLine(raw));
+   const sub=[...new Set(dispLines.filter(Boolean))].join("・")
+    +(options.length?"":"（対応画面なし）");
+   return `<button class="nearby-item" data-nearby-station="${i}"${options.length?"":" disabled"}>
     <span class="nearby-item-main"><span class="nearby-item-name">${esc(st.name)}駅</span>
     <span class="nearby-item-sub">${esc(sub)}</span></span>
     <span class="nearby-dist">${esc(nearbyDistText(st.distance))}</span></button>`;}).join("");
@@ -2825,6 +2883,7 @@ function nearbyRerender(scrollStartedAt){
     次に押す駅・バス停ボタンが見える位置まで寄せる */
  if(view==="home")renderHome(true);
  else if(view==="bus")renderBus(true);
+ else if(view==="stations")renderStations(true);
  if(scrollStartedAt){
   const pane=$("pane-"+view);
   scrollToNext(pane,"[data-nearby-title]",scrollStartedAt);}}
@@ -2934,10 +2993,28 @@ async function nearbyOsm(lat,lon){
   /* 同一路線2駅までの制限で繰り上げる分、駅候補は多めに確保する */
   if(busStops.length>=5&&stations.length>=12)break;}
  return {busStops:busStops.slice(0,5),stations};}
+/* 複数路線が乗り入れる駅は、開く路線を選ぶダイアログを出す */
+function showNearbyLineDialog(st,options){
+ openDialog(`<div class="dialog-head"><h2>${esc(st.name)}駅</h2>
+  <p class="sub">どの路線の画面を開きますか？</p></div>
+  <div class="dialog-body" style="padding:8px 0">
+  ${muiHtml("list",{items:options.map(c=>({
+    label:nearbyLineLabel(c),
+    sub:c.label!==st.name?c.label+"駅":"",
+    numHtml:c.numHtml||"",chevron:true}))},
+   async(kind,i)=>{
+    if(kind!=="pick")return;
+    closeDialog();
+    await goStationItem(options[i]);})}
+  </div>
+  <div class="dialog-actions"><button class="btn-text" onclick="closeDialog()">閉じる</button></div>`);}
 function bindNearby(pane){
  pane.querySelector("[data-nearby]")?.addEventListener("click",nearbySearch);
  pane.querySelectorAll("[data-nearby-station]").forEach(b=>b.onclick=async()=>{
-  const it=nearbyMatched[+b.dataset.nearbyStation];if(it)await goStationItem(it);});
+  const options=nearbyMatched[+b.dataset.nearbyStation]||[];
+  if(options.length===1)await goStationItem(options[0]);
+  else if(options.length>1)
+   showNearbyLineDialog(nearbyState.stations[+b.dataset.nearbyStation],options);});
  pane.querySelectorAll("[data-nearby-bus]").forEach(b=>b.onclick=()=>{
   const bs=nearbyState.busStops[+b.dataset.nearbyBus];if(!bs)return;
   setView("bus");busSearch(bs.name);});}
@@ -3027,6 +3104,12 @@ async function setOperatorInner(op){
  renderAll(false);
  emitState();}
 function updateAppBar(){
+ /* バス画面では選択中の鉄道会社名を出さない */
+ if(view==="bus"){
+  document.documentElement.style.setProperty("--line-color","#0017c1");
+  $("appTitle").textContent="バス接近情報";
+  $("appSubtitle").textContent="バス停への接近を表示します";
+  emitState();return;}
  if(GEN_OPS.includes(operator)){
   const line=genLine(operator),st=genStation(operator,line),state=genEnsure(operator);
   document.documentElement.style.setProperty("--line-color",line.color);
@@ -3749,6 +3832,7 @@ function renderStations(keepScroll=true){
  const histItems=history.slice(0,5).map(h=>{const st=stationByCode(h.station);return st?{
   label:st.station_name,sub:DIRECTIONS[h.direction].name,go:[h.station,h.direction]}:null;}).filter(Boolean);
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${muiHtml("search",{value:searchQuery,placeholder:"駅名・かなで検索"},
     v=>{searchQuery=v;renderStations(false);})}
   ${!q&&myItems.length?`<p class="section-title">My駅</p>`+muiHtml("list",{items:myItems},
@@ -3776,7 +3860,7 @@ function renderStations(keepScroll=true){
        else toggleMyStation(items[i].station_code,c.d);}});}).join("")}
   ${all.length?"":`<p class="empty">該当する駅がありません</p>`}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 
 /* ===== ログイン同期（SNS連携・Cloudflare Worker /sync） =====
@@ -4193,12 +4277,20 @@ let busQuery="",busStop="",busStopCode="",busStopCompany="",busApproach=null,
  busToQuery="",busToStop="",busToCode="",busToHits=null;
 let busFavorites=store.get("busFavorites",[]);
 function busFavKey(f){return f.company+"|"+f.stop;}
+/* バス停検索は前方一致または後方一致のみ。各社の検索APIは読み仮名や
+   部分一致で無関係な停留所も返す（「南中学校前」検索で「東」「旭駅」
+   等が混ざっていた）ため、表示側で一致するものだけに絞る。 */
+function busStopMatches(q,stop){
+ const norm=x=>String(x||"").normalize("NFKC").replace(/[\s　]/g,"");
+ const nq=norm(q),ns=norm(stop);
+ return !!nq&&(ns.startsWith(nq)||ns.endsWith(nq));}
 async function busSearchStops(companyId,q){
  const c=BUS_COMPANIES.find(x=>x.id===companyId);
  const d=await genFetchJson(c.stopsUrl(q));
  return (d.stops||[]).map(s=>typeof s==="string"
   ?{company:companyId,stop:s,code:s}
-  :{company:companyId,stop:s.name,code:s.code});}
+  :{company:companyId,stop:s.name,code:s.code})
+  .filter(h=>busStopMatches(q,h.stop));}
 async function busSearch(q){
  const startedAt=Date.now();
  busQuery=q;busLoading=true;busError="";busApproach=null;busStop="";
@@ -4209,7 +4301,7 @@ async function busSearch(q){
    try{return await busSearchStops(c.id,q);}
    catch(e){return[];/* 1社の失敗で全体を落とさない */}}));
   const hits=perCompany.flat();
-  /* 表示は上位10件に絞るため、完全一致→前方一致→部分一致の順に並べる */
+  /* 表示は上位10件に絞るため、完全一致→前方一致→後方一致の順に並べる */
   const rank=h=>h.stop===q?0:h.stop.startsWith(q)?1:2;
   hits.sort((a,b)=>rank(a)-rank(b)||a.stop.length-b.stop.length||
    a.stop.localeCompare(b.stop,"ja"));
@@ -4225,7 +4317,8 @@ async function busOpenStop(company,stop,code,toStop,toCode){
   /* 次は降車バス停の検索欄。検索結果一覧の下にあるため寄せる */
   scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);return;}
  busLoading=true;busError="";busApproach=null;renderBus(true);
- /* 接近情報の見出しを先に見せ、取得完了時には再度動かさない */
+ /* 接近情報の見出しを先に見せる。取得完了後の再描画で位置が
+    ずれる場合があるため、完了時にも寄せ直す（手動スクロール時は除く）。 */
  scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);
  try{
   if(c?.needsTo){
@@ -4258,7 +4351,8 @@ async function busOpenStop(company,stop,code,toStop,toCode){
    all.sort((a,b)=>(a.stopsAway??99)-(b.stopsAway??99));
    busApproach=all;}
  }catch(e){busError="接近情報を取得できませんでした。";busApproach=[];}
- busLoading=false;renderBus(true);}
+ busLoading=false;renderBus(true);
+ scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);}
 async function busSearchTo(q){
  const startedAt=Date.now();
  busToQuery=q;busLoading=true;renderBus(true);
@@ -4820,6 +4914,7 @@ function renderKeioStations(keepScroll=true){
   numHtml:keioNumberingImg(m.station)?`<img class="num-img" src="${keioNumberingImg(m.station)}" alt="">`:"",
   go:[m.station,m.dir]}:null;}).filter(Boolean);
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${muiHtml("search",{value:searchQuery,placeholder:"駅名で検索"},
     v=>{searchQuery=v;renderKeioStations(false);})}
   ${!q&&myItems.length?`<p class="section-title">My駅</p>`+muiHtml("list",{items:myItems},
@@ -4850,7 +4945,7 @@ function renderKeioStations(keepScroll=true){
         else myStationsK=[...myStationsK,{station:st.code,dir:c.dir}];
         myStationStore.save("keio",myStationsK);renderKeioStations();}}});}).join("")}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 function toeiStopsHtml(t){
  const codes=Object.keys(TOEI_STATIONS).filter(c=>c!=="S01");
@@ -5756,6 +5851,7 @@ function renderJrStations(keepScroll=true){
    {label:"My駅（"+jrDirLabel("down")+"）",star:true,kind:"my",dir:"down",
     pressed:myStationsJ.some(m=>m.screen===selJ.screen&&m.stationCode===st[2]&&m.dir==="down")}]}));
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${!q&&myItems.length?`<p class="section-title">My駅</p>`+muiHtml("list",{items:myItems},
     (kind,i)=>{if(kind==="pick")selectJr(myItems[i].go[0],myItems[i].go[1],myItems[i].go[2]);}):""}
   ${sectionTitleHtml(JR_SCREEN_SYMBOL[selJ.screen]||"",(scr?scr.name:"")+" の駅","#"+(scr?.color||"009e60"))}
@@ -5777,7 +5873,7 @@ function renderJrStations(keepScroll=true){
        myStationStore.save("jr",myStationsJ);renderJrStations();}}})
    :`<p class="empty">該当する駅がありません</p>`}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 function showJrTrainSheet(t){
  const scr=jrScreen();
@@ -6030,6 +6126,7 @@ function renderToeiStations(keepScroll=true){
   if(+line!==selT.line){selT={line:+line,station:code,dir};store.set("toeiSel",selT);await refresh(true);}
   selectToei(code,dir);};
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${muiHtml("search",{value:searchQuery,placeholder:"駅名で検索"},
     v=>{searchQuery=v;renderToeiStations(false);})}
   ${!q&&myItems.length?`<p class="section-title">My駅</p>`+muiHtml("list",{items:myItems},
@@ -6061,7 +6158,7 @@ function renderToeiStations(keepScroll=true){
         else myStationsT=[...myStationsT,item];
         myStationStore.save("toei",myStationsT);renderToeiStations();}}});}).join("")}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 async function showToeiOpSheet(t){
  const l=toeiLineDef();
@@ -6448,6 +6545,7 @@ function renderSotetsuStations(keepScroll=true){
  const goSotetsu=(line,id,dir)=>{
   selS={line:+line,station:+id,dir};store.set("sotetsuSel",selS);selectSotetsu(+id,dir);};
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${muiHtml("search",{value:searchQuery,placeholder:"駅名で検索"},
     v=>{searchQuery=v;renderSotetsuStations(false);})}
   ${!q&&myItems.length?`<p class="section-title">My駅</p>`+muiHtml("list",{items:myItems},
@@ -6479,7 +6577,7 @@ function renderSotetsuStations(keepScroll=true){
         else myStationsS=[...myStationsS,item];
         myStationStore.save("sotetsu",myStationsS);renderSotetsuStations();}}});}).join("")}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 function showSotetsuSheet(t){
  const color=sotetsuTypeColor(t);
@@ -10447,6 +10545,7 @@ function renderGenStations(op,keepScroll=true){
   return{label:s[2],sub:genLineDispName(op,l)+"・"+genDirLabel(op,m.dir,l),
    numHtml:genNumHtml(s,l),star:true,starOn:true,go:[m.line,m.station,m.dir]};}).filter(Boolean);
  pane.innerHTML=`${operatorSwitchHtml()}
+  ${!q?nearbyHtml():""}
   ${muiHtml("search",{value:searchQuery,placeholder:"駅名で検索"},
     v=>{searchQuery=v;renderGenStations(op,false);})}
   ${!q&&myItems.length?sectionTitleHtml("","My駅","")+muiHtml("list",{items:myItems},
@@ -10492,7 +10591,7 @@ function renderGenStations(op,keepScroll=true){
         else st.my=[...st.my,item];
         myStationStore.save(op,st.my);renderGenStations(op);}}});}).join("")}
   <div style="height:24px"></div>`;
- bindOperatorSwitch(pane);
+ bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 /* 東武は列車別時刻表が無く、直通／地上発の路線判定も在線データだけでは
    難しいため、列車詳細ではJR東のように過ぎた駅を表示しない
@@ -10712,7 +10811,7 @@ window.__trainApp={
     nostops:st.trains.filter(t=>!t.stopsLoader).slice(0,8)
      .map(t=>({originOp:t.originOp,type:t.type,dest:t.dest,no:t.no,note:t.note||""}))};},
   jrUtsunomiyaExtendedScreen,jrChuoExtendedScreen,
-  stationIndexByName,nearbyMatchStation,nearbySelectStations},
+  stationIndexByName,nearbyMatchStation,nearbyMatchStations,nearbyLineLabel,nearbySelectStations,busStopMatches},
  getState:()=>({view,operator,autoRefresh,themePref,lang,busy:busyVisible,busyLabel,refreshing:refreshingUi,manualRefreshing:manualRefreshingUi,
   dark:document.documentElement.dataset.theme==="dark",
   title:document.getElementById("appTitle")?.textContent||"",

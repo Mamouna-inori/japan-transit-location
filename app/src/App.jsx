@@ -543,6 +543,7 @@ export default function App() {
           </Box>
           <Box sx={{ display: 'flex', flexWrap: 'nowrap', gap: 0.5, alignItems: 'center', flexShrink: 0 }}
             role="group" aria-label="表示設定">
+            {state.view !== 'bus' && (
             <FormControlLabel
               sx={{ mr: 0, minHeight: 48 }}
               control={(
@@ -557,6 +558,7 @@ export default function App() {
               )}
               labelPlacement="start"
             />
+            )}
             <IconButton aria-label={`テーマ切替（現在: ${({ auto: '自動', light: 'ライト', dark: 'ダーク' })[state.themePref]}）`}
               title={`テーマ: ${({ auto: '自動', light: 'ライト', dark: 'ダーク' })[state.themePref]}`}
               onClick={() => app()?.cycleTheme()}
@@ -610,6 +612,7 @@ export default function App() {
         </div>
       )}
 
+      {state.view !== 'bus' && (
       <Fab color="primary" variant="extended"
         aria-label="今すぐ更新"
         aria-busy={state.refreshing || undefined}
@@ -624,6 +627,7 @@ export default function App() {
         <RefreshIcon />
         更新
       </Fab>
+      )}
 
       <Dialog
         disableScrollLock

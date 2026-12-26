@@ -164,7 +164,11 @@
 /* 発車案内行: 長行先でも縦に崩れない */
 .depart-row2{flex-wrap:wrap}
 .dest-name{white-space:nowrap;flex:none}
-.depart-meta{flex-wrap:wrap;justify-content:flex-end;row-gap:2px}
+/* 両数・特急名・空席等のメタは、行先の横に収まらない場合に
+   項目ごとに縦積みにならず、まとめて次の行へ回って1行で右寄せする。
+   メタ自体が画面幅を超える場合だけ項目単位で折り返す。 */
+.depart-meta{flex:1 0 auto;max-width:100%;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;row-gap:2px}
+.depart-meta>span{white-space:nowrap}
 .depart-row1{flex-wrap:wrap;row-gap:2px}
 
 /* 走行位置カード方向反転の最終確定（legacy.cssより後に読まれるためここで固定）。

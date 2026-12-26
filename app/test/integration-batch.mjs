@@ -126,7 +126,34 @@ const report = await page.evaluate(() => {
   ], nIdx);
   eq('nearby select count', sel.stations.length, 5);
   eq('nearby select dt cap', sel.stations.filter((s) => ['南町田グランベリーパーク', 'つきみ野', 'つくし野', 'すずかけ台'].includes(s.name)).length, 2);
-  ok('nearby select all matched', sel.matched.every(Boolean));
+  ok('nearby select all matched', sel.matched.every((m) => m.length));
+  // 複数路線乗り入れ駅: 取得元が1路線分でも乗り入れ路線すべてを候補に
+  const machida = A.nearbyMatchStations(
+    { name: '町田', lines: ['JR横浜線'] }, nIdx);
+  eq('nearby machida options', machida.map((c) => A.nearbyLineLabel(c)).join('/'),
+    'JR横浜線・根岸線/小田急小田原線');
+  const machida2 = A.nearbyMatchStations({ name: '町田', lines: [] }, nIdx);
+  eq('nearby machida no-line options', machida2.length, 2);
+  const suzuOpts = A.nearbyMatchStations({ name: 'すずかけ台', lines: [] }, nIdx);
+  eq('nearby suzukakedai single option', suzuOpts.length, 1);
+  // 同名別駅はクラスタ外の路線を混ぜない（JR大宮に阪急を出さない）
+  const omiya = A.nearbyMatchStations({ name: '大宮', lines: ['JR宇都宮線'] }, nIdx);
+  ok('nearby omiya no hankyu', omiya.every((c) => c.op !== 'hankyu'));
+  ok('nearby omiya has tobu', omiya.some((c) => c.op === 'tobu'));
+  // 複数路線駅（海老名: 小田急＋相鉄）
+  const ebina = A.nearbyMatchStations(
+    { name: '海老名', lines: ['小田急小田原線'] }, nIdx);
+  ok('nearby ebina has odakyu+sotetsu',
+    ebina.some((c) => A.nearbyLineLabel(c) === '小田急小田原線') &&
+    ebina.some((c) => A.nearbyLineLabel(c) === '相鉄本線'));
+
+  // バス停検索は前方・後方一致のみ（無関係な候補を出さない）
+  ok('bus match exact', A.busStopMatches('南中学校前', '南中学校前'));
+  ok('bus match prefix', A.busStopMatches('南中学校前', '南中学校前入口'));
+  ok('bus match suffix', A.busStopMatches('中学校前', '南中学校前'));
+  ok('bus no match higashi', !A.busStopMatches('南中学校前', '東'));
+  ok('bus no match asahi', !A.busStopMatches('南中学校前', '旭駅'));
+  ok('bus no match middle', !A.busStopMatches('中学校', '南中学校前'));
 
   // 2. JR愛称
   eq('nickname', A.jrNicknameLabel({ nickname: '成田エクスプレス', nicknameNo: 27 }), '成田エクスプレス27号');

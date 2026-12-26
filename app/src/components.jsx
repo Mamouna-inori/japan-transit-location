@@ -190,6 +190,8 @@ export function MuiList({ items, onPick, onChoice, onStar, openIndex }) {
       if (!pane) return;
       const pr = pane.getBoundingClientRect(), br = box.getBoundingClientRect();
       if (br.bottom > pr.bottom - 8) {
+        // スクロール保持の追従がこの移動を引き戻さないように止める
+        window.__cancelPaneScrollRestore?.(pane);
         pane.scrollTo({ top: pane.scrollTop + (br.bottom - (pr.bottom - 8)),
           behavior: reduced ? 'auto' : 'smooth' });
       }
