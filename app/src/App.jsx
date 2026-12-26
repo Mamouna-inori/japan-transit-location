@@ -653,7 +653,7 @@ export default function App() {
         onClose={() => setSnack('')}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
         sx={{ bottom: isDesktop ? 24 : 'calc(88px + env(safe-area-inset-bottom))',
-          left: isDesktop ? 112 : 16, right: 96 }} />
+          left: isDesktop ? 112 : 16, right: 96, pointerEvents: 'none' }} />
     </ThemeProvider>
   );
 }

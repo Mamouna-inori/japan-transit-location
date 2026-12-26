@@ -204,6 +204,7 @@ function paneScrollCapture(pane,keep){
 function paneScrollRestore(pane,top){
  if(pane&&top>0)restoreScroll(pane,top);}
 window.__cancelPaneScrollRestore=pane=>cancelPaneScrollRestore(pane);
+function locHeadH(pane){return pane?.querySelector(".loc-head")?.offsetHeight||0;}
 function cancelPaneScrollRestore(pane){
  if(!pane)return;
  pane._restoreSeq=(pane._restoreSeq||0)+1;
@@ -225,8 +226,12 @@ function scrollToNext(pane,selector,startedAt){
   if(er.top>=pr.top+4&&er.bottom<pr.bottom-200)return;
   const reduce=reducedMotion();
   /* 保持用スペーサーを外すと高さが縮んでscrollTopがクランプされるため、
-     目標位置は外す前に計算する */
-  const top=pane.scrollTop+(er.top-pr.top)-12;
+     目標位置は外す前に計算する。対象が下にある場合は上端合わせにせず、
+     見出し＋その下約220pxが見える分だけ動かす（検索欄や候補など
+     上の文脈が画面外へ消えないようにする）。 */
+  const top=er.top<pr.top+4
+   ?pane.scrollTop+(er.top-pr.top)-12
+   :pane.scrollTop+Math.max(0,er.bottom+220-pr.bottom);
   cancelPaneScrollRestore(pane);
   pane.scrollTo({top:Math.max(0,top),behavior:reduce?"auto":"smooth"});}));}
 function restoreScroll(pane,top){
@@ -1455,7 +1460,12 @@ function setAuto(v){autoRefresh=v;store.set("auto",v);
  restartTimer();emitState();
  if($("pane-more")?.innerHTML.trim())renderMore(true);}
 let timer=null;
-function restartTimer(){if(timer){clearInterval(timer);timer=null;}if(autoRefresh)timer=setInterval(()=>refresh(false),30000);}
+function restartTimer(){if(timer){clearInterval(timer);timer=null;}
+ if(autoRefresh)timer=setInterval(()=>{
+  /* バス画面では接近情報を消さず・スクロールせずに静かに再取得する */
+  if(view==="bus"&&busStop&&!busLoading&&busApproach!=null)
+   busOpenStop(busStopCompany,busStop,busStopCode,busToStop,busToCode,{silent:true});
+  else refresh(false);},30000);}
 /* トップバー/FABのボタンはReact(MUI)側が持つ */
 const NAV=[["depart","発車案内","schedule"],["location","列車走行位置","train"],["stations","駅選択","star"],["more","もっと見る","menu"]];
 function renderNav(){emitState();}
@@ -2491,7 +2501,7 @@ function centerStation(smooth){
  const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-station="${sel.station}"]`);
  if(!row)return;
- const target=row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2;
+ const target=row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2;
  pane.scrollTo({top:Math.max(0,target),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 function openSheet(html){document.body.dataset.sheet="1";openDialog(html);}
 function closeSheet(){closeDialog();}
@@ -4314,9 +4324,11 @@ async function busSearchInner(q){
  busToStop="";busToHits=null;
  renderBus(true);
  try{
+  let failCount=0;
   const perCompany=await Promise.all(BUS_COMPANIES.map(async c=>{
    try{return await busSearchStops(c.id,q);}
-   catch(e){return[];/* 1社の失敗で全体を落とさない */}}));
+   catch(e){failCount++;return[];/* 1社の失敗で全体を落とさない */}}));
+  if(failCount>=BUS_COMPANIES.length)throw new Error("all companies failed");
   const hits=perCompany.flat();
   /* 表示は上位10件に絞るため、完全一致→前方一致→後方一致の順に並べる */
   const rank=h=>h.stop===q?0:h.stop.startsWith(q)?1:2;
@@ -4325,19 +4337,23 @@ async function busSearchInner(q){
   busStopHits=hits;
  }catch(e){busError="バス停を取得できませんでした。時間をおいて再度お試しください。";busStopHits=[];}
  busLoading=false;busLoadingKind="";renderBus(true);scrollBusHits("busHits",startedAt);}
-async function busOpenStop(company,stop,code,toStop,toCode){
+async function busOpenStop(company,stop,code,toStop,toCode,opts){
+ const silent=!!opts?.silent;
  const startedAt=Date.now();
  busStop=stop;busStopCode=code||stop;busStopCompany=company;
  busToStop=toStop||"";busToCode=toCode||"";
+ busToHits=null;busToQuery=busToStop;
  const c=BUS_COMPANIES.find(x=>x.id===company);
- if(c?.needsTo&&!busToCode){busApproach=null;busToHits=null;renderBus(true);
+ if(c?.needsTo&&!busToCode){busApproach=null;busError="";renderBus(true);
   /* 次は降車バス停の検索欄。検索結果一覧の下にあるため寄せる */
   scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);return;}
- busLoading=true;busLoadingKind="approach";busError="";busApproach=null;renderBus(true);
- const endApproachBusy=beginBusy("バス接近情報を読み込んでいます…");
+ busLoading=true;busLoadingKind="approach";busError="";
+ if(!silent)busApproach=null;
+ renderBus(true);
+ const endApproachBusy=silent?()=>{}:beginBusy("バス接近情報を読み込んでいます…");
  /* 接近情報の見出しを先に見せる。取得完了後の再描画で位置が
     ずれる場合があるため、完了時にも寄せ直す（手動スクロール時は除く）。 */
- scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);
+ if(!silent)scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);
  try{
   if(c?.needsTo){
    /* 別会社・別系統でも同じ区間を行くバスをまとめて表示する。
@@ -4371,13 +4387,13 @@ async function busOpenStop(company,stop,code,toStop,toCode){
  }catch(e){busError="接近情報を取得できませんでした。";busApproach=[];}
  finally{endApproachBusy();}
  busLoading=false;busLoadingKind="";renderBus(true);
- scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);}
+ if(!silent)scrollToNext($("pane-bus"),"[data-bus-approach-title]",startedAt);}
 async function busSearchTo(q){return withBusy("降車バス停を検索しています…",()=>busSearchToInner(q));}
 async function busSearchToInner(q){
  const startedAt=Date.now();
- busToQuery=q;busLoading=true;busLoadingKind="to";renderBus(true);
+ busToQuery=q;busLoading=true;busLoadingKind="to";busError="";renderBus(true);
  try{busToHits=await busSearchStops(busStopCompany,q);}
- catch(e){busError="降車バス停を取得できませんでした。";busToHits=[];}
+ catch(e){busError="降車バス停を取得できませんでした。";busToHits=null;}
  busLoading=false;busLoadingKind="";renderBus(true);scrollToNext($("pane-bus"),"[data-bus-to-title]",startedAt);}
 /* 検索後は検索結果の先頭へスクロール移動する（結果は10件・最上部表示）。
    scrollIntoViewはページ全体も動かし得るため、ペイン内スクロールに統一し
@@ -4416,14 +4432,15 @@ function renderBus(keepScroll=true){
   :`<p class="empty" id="busHits">「${esc(busQuery)}」に一致するバス停がありません。</p>`;
  const isFav=busStop&&busFavorites.some(f=>f.company===busStopCompany&&f.stop===busStop&&(f.toStop||"")===busToStop);
  const needsTo=BUS_COMPANIES.find(c=>c.id===busStopCompany)?.needsTo;
- const toHtml=(busStop&&needsTo&&busApproach==null)?`
-  <p class="section-title" data-bus-to-title>${esc(busStop)} から乗車 → 降車バス停を指定</p>
+ const toHtml=(busStop&&needsTo)?`
+  <p class="section-title" data-bus-to-title>${busToStop?`降車バス停: ${esc(busToStop)}（変更する場合は再検索）`:`${esc(busStop)} から乗車 → 降車バス停を指定`}</p>
   <div class="bus-search">
    <input id="busToQuery" type="search" value="${esc(busToQuery)}"
     placeholder="降車バス停名で検索" aria-label="降車バス停名">
    <button class="chip" data-bus-to-search aria-pressed="true">検索</button>
   </div>
   ${busLoading&&busLoadingKind==="to"?`<p class="loading loading-inline" role="status">降車バス停を検索しています…</p>`:""}
+  ${busError&&busLoadingKind!=="approach"?`<p class="empty">${esc(busError)}</p>`:""}
   ${busToHits==null?"":busToHits.length?
    `<div class="bus-stop-list" id="busToHits">${busToHits.slice(0,10).map((h,i)=>`
      <button class="bus-stop-item" data-bus-to-stop="${i}"><span>${esc(h.stop)}</span></button>`).join("")}</div>`
@@ -4453,6 +4470,7 @@ function renderBus(keepScroll=true){
        ${b.vehicle?`<span>車両 ${esc(b.vehicle)}</span>`:""}
       </div>
      </div>`).join("")}</div>`
+   :busError?`<p class="empty">${esc(busError)}</p>`
    :`<p class="empty">接近中のバスはありません。</p>`}
   ${busApproach!=null&&busFailedCompanies.length?`<p class="notice" style="padding:4px 20px">${esc([...new Set(busFailedCompanies)].join("・"))}の接近情報は現在取得できませんでした（公式配信に接続できないため）。表示されていないバスがある場合があります。</p>`:""}`;
  pane.innerHTML=`<div class="home-wrap">
@@ -4915,7 +4933,7 @@ function centerKeioStation(smooth){
  const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-kstation="${selK.station}"]`);
  if(!row)return;
- pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
+ pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 async function selectKeio(code,dir){return withBusy("発車案内を読み込んでいます…",()=>selectKeioInner(code,dir));}
 async function selectKeioInner(code,dir){
  selK={station:code,dir};store.set("keioSel",selK);
@@ -5736,8 +5754,8 @@ function renderJrLocation(keepScroll=true){
  const loop=selJ.screen==="68",nSt=scr.stations.length;
  const rowHtml=(s,i,copy)=>{
   const color=s[4]?"#"+s[4]:"#"+(scr.color||"009e60");
-  return `<div class="st-row ${i%2?"alt":""} ${copy===0&&i===stIdx?"current":""}" data-jstation="${s[2]}">
-   <button class="st-label" data-jpick="${s[2]}">
+  return `<div class="st-row ${i%2?"alt":""} ${copy===0&&i===stIdx?"current":""}" data-jstation="${s[2]}"${copy!==0?' aria-hidden="true"':""}>
+   <button class="st-label" data-jpick="${s[2]}"${copy!==0?' tabindex="-1"':""}>
     <span class="nm">${esc(s[1])}</span><br>
     ${jrStationNumHtml(s,scr)}
    </button><span class="st-dot" style="border-color:${color}"></span>${copy===0?throughPillsHtml("jr",selJ.screen,s[1],branchMap[i]):""}</div>`;};
@@ -5776,7 +5794,7 @@ function renderJrLocation(keepScroll=true){
     style:`--bg:${gc};--fg:#fff;--bd:${gc}`,
     type:g.typeFull,dest:formalDest(g.dest),numHtml:g.sotetsu?destNumSotetsu(g.dest,g):destNumJr(g.dest,scr,g.lineColor,g),sub:`${jrNicknameLabel(g)?jrNicknameLabel(g)+" ":""}${g.cars?g.cars+"両 ":""}${g.trainNo}`,delay:g.delay||0};});
    attr=`data-stack="${key}"`;}
-  return `<button class="train-card ${t.up?"up":"down"}" ${attr}
+  return `<button class="train-card ${t.up?"up":"down"}" ${attr}${loop&&copy!==0?' aria-hidden="true" tabindex="-1"':""}
    style="--bg:${color};--fg:#fff;--bd:${color};top:${y}px;z-index:3;${jrLaneOffset(scr,t)?`margin-${t.up?"right":"left"}:${t.up?-jrLaneOffset(scr,t):jrLaneOffset(scr,t)}px;`:""}">
    ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,sub)}
   </button>`;}).join("")).join("");
@@ -5806,7 +5824,7 @@ function renderJrLocation(keepScroll=true){
    while(sc>loopH*2.5)sc-=loopH;
    pane.scrollTop=sc;
   }else{
-   pane.scrollTop=LOC_PAD+(nSt+stIdx)*ROW_H-pane.clientHeight/2+ROW_H/2;
+   pane.scrollTop=LOC_PAD+(nSt+stIdx)*ROW_H-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2;
   }
  }else{
   pane.onscroll=null;
@@ -5817,7 +5835,7 @@ function centerJrStation(smooth){
  const rows=pane.querySelectorAll(`[data-jstation="${selJ.stationCode}"]`);
  const row=selJ.screen==="68"&&rows.length>1?rows[1]:rows[0];
  if(!row)return;
- pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
+ pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 async function selectJr(screen,stationCode,dir){return withBusy("発車案内を読み込んでいます…",()=>selectJrInner(screen,stationCode,dir));}
 /* 常磐線各駅停車は千代田線・小田急線と直通1画面（
    「1画面化が本意」）。JR画面49への入口（路線選択・駅選択・My駅・
@@ -6148,7 +6166,7 @@ function centerToeiStation(smooth){
  const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-tstation="${selT.station}"]`);
  if(!row)return;
- pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
+ pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 async function selectToei(code,dir){
  selT={...selT,station:code,dir};store.set("toeiSel",selT);
  expanded.clear();stopsCache.clear();updateAppBar();renderAll(false);
@@ -6569,7 +6587,7 @@ function centerSotetsuStation(smooth){
  const pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-sstation="${selS.station}"]`);
  if(!row)return;
- pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
+ pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2),behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 async function selectSotetsu(id,dir){
  selS={...selS,station:id,dir};store.set("sotetsuSel",selS);
  expanded.clear();stopsCache.clear();updateAppBar();renderAll(false);
@@ -10624,7 +10642,7 @@ function centerGenStation(smooth){
  const st=genEnsure(op),pane=$("pane-location");cancelPaneScrollRestore(pane);
  const row=pane.querySelector(`[data-gstation="${CSS.escape(st.sel.station)}"]`);
  if(!row)return;
- pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-pane.clientHeight/2+ROW_H/2),
+ pane.scrollTo({top:Math.max(0,row.offsetTop+LOC_PAD-(pane.clientHeight+locHeadH(pane))/2+ROW_H/2),
   behavior:smooth&&!reducedMotion()?"smooth":"auto"});}
 async function selectGen(op,stationId,dir,lineId){return withBusy("発車案内を読み込んでいます…",()=>selectGenInner(op,stationId,dir,lineId));}
 async function selectGenInner(op,stationId,dir,lineId){

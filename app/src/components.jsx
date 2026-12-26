@@ -24,13 +24,13 @@ export function Segmented({ options, value, onChange, label, scrollable }) {
     if (el) el.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, [value, scrollable]);
   return (
-    <Box ref={boxRef} className={scrollable ? 'segmented-scroll' : undefined}
-      sx={{ px: 2, pt: 1, pb: 0, ...(scrollable ? { overflowX: 'auto' } : {}) }}>
+    <Box ref={boxRef} sx={{ px: 2, pt: 1, pb: 0 }}>
       {/* DADS「タブ」: Gray-420枠・選択時は上辺6px key-900＋太字（テーマ側で定義） */}
       <ToggleButtonGroup
         exclusive fullWidth={!scrollable} value={value} aria-label={label || '路線'}
         onChange={(_, v) => { if (v != null) onChange?.(v); }}
         sx={{
+          ...(scrollable ? { flexWrap: 'wrap' } : {}),
           '& .MuiToggleButton-root': {
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
             marginLeft: '-1px !important',
