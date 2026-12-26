@@ -75,27 +75,72 @@ export default function App() {
     window.addEventListener('trainapp:snack', onSnack);
     if (!started.current) {
       started.current = true;
+      /* 世代ずれ自動回復（2026-12-26）: pushで旧ハッシュassetsが削除された後、
+         HTTP/CDN/SWキャッシュに残った旧indexが削除済みengine-*.jsを参照して
+         初期化に失敗することがよくあった。失敗したらキャッシュを迂回する
+         クエリ付きで読み直す。無限リロード防止に10分で2回まで。 */
+      const recoverFromStaleAssets = (err) => {
+        let stamps = [];
+        try { stamps = JSON.parse(sessionStorage.getItem('engine-recovery') || '[]'); } catch (e) { stamps = []; }
+        const now = Date.now();
+        stamps = stamps.filter((t) => now - t < 10 * 60 * 1000);
+        if (stamps.length >= 2) {
+          setSnack('初期化に失敗しました: ' + err.message);
+          return;
+        }
+        stamps.push(now);
+        try { sessionStorage.setItem('engine-recovery', JSON.stringify(stamps)); } catch (e) { /* noop */ }
+        setSnack('新しい版を読み込み直しています…');
+        const url = new URL(location.href);
+        url.searchParams.set('reload', String(now));
+        setTimeout(() => location.replace(url.href), 600);
+      };
+      window.addEventListener('vite:preloadError', (e) => {
+        e.preventDefault();
+        recoverFromStaleAssets(new Error('preload failed'));
+      });
       // DOM（ペイン等）が揃ってからエンジンを起動する
       import('./engine.js').then(() => {
+        // 自動回復用のクエリは成功したらURLから消す
+        if (new URL(location.href).searchParams.has('reload')) {
+          const url = new URL(location.href);
+          url.searchParams.delete('reload');
+          window.history.replaceState(null, '', url.href);
+        }
         const s = window.__trainApp?.getState?.();
         if (s) setState((prev) => ({ ...prev, ...s }));
-      }).catch((err) => setSnack('初期化に失敗しました: ' + err.message));
+      }).catch(recoverFromStaleAssets);
       if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
+        const registerSw = () => {
           // sw.js自体がHTTPキャッシュ（max-age=14400）に乗ると更新が
           // 何時間も届かず古い版が見え続けるため、更新確認は常に
-          // ネットワークへ行かせ、新SWが有効になったら一度だけ再読み込み。
-          navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
-            .then((reg) => reg.update())
-            .catch(() => {});
-          let reloaded = false;
+          // ネットワークへ行かせ、新SWが有効になったら再読み込みする。
+          // 以前はセッション中1回だけの再読み込みで、同日複数回pushされると
+          // 2回目以降の更新が取り込まれず世代ずれが残ったため、時間間隔で制限する。
+          let regPromise = null;
+          const checkUpdate = () => {
+            if (!regPromise) {
+              regPromise = navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+            }
+            regPromise.then((reg) => reg.update()).catch(() => {});
+          };
+          checkUpdate();
+          let lastCheck = Date.now();
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && Date.now() - lastCheck > 5 * 60 * 1000) {
+              lastCheck = Date.now();
+              checkUpdate();
+            }
+          });
           navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (reloaded || sessionStorage.getItem('sw-reloaded')) return;
-            reloaded = true;
-            sessionStorage.setItem('sw-reloaded', '1');
+            const last = Number(sessionStorage.getItem('sw-reloaded-at') || 0);
+            if (Date.now() - last < 15000) return;
+            try { sessionStorage.setItem('sw-reloaded-at', String(Date.now())); } catch (e) { /* noop */ }
             location.reload();
           });
-        });
+        };
+        if (document.readyState === 'complete') registerSw();
+        else window.addEventListener('load', registerSw);
       }
     }
     return () => {

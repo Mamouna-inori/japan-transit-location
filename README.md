@@ -401,6 +401,10 @@ npm run build   # 成果物（index.html + assets/）をリポジトリルート
 ```
 
 ビルド成果物はルートに置かれ、GitHub Pages（main / root）でそのまま公開されます。
+ハッシュ付き `assets/` は現行＋旧2世代分を残します（`app/scripts/prune-assets.mjs`）。
+キャッシュに残った旧 `index.html` が削除済みチャンクを参照して初期化に失敗するのを
+防ぐためで、push時に旧assetsを手で全削除しないでください。`sw.js` のキャッシュ名
+（`train-location-shell-vNN`）はpushのたびに上げてください。
 data JS群（ナンバリング・JR画面定義）と `config.js`・`sw.js`・`manifest.webmanifest` は
 ルートに置いたまま相対パスで読み込みます。`app/legacy/index-legacy.html` は移行前の単一ファイル版です。
 
