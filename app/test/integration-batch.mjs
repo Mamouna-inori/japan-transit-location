@@ -108,6 +108,26 @@ const report = await page.evaluate(() => {
   ok('band missing type dash', A.bandHtml('・森林公園', '10両', '').includes('－・森林公'));
   ok('band no UA', !A.bandHtml('UNDER ARC・森林公園', '10両', '').includes('UA'));
 
+  // 近い駅: 路線情報なし（OSM補完）の直通区間駅は自社画面へ、
+  // 同一路線2駅まで・合計5駅
+  const nIdx = A.stationIndexByName();
+  const suzu = A.nearbyMatchStation({ name: 'すずかけ台', lines: [] }, nIdx);
+  eq('nearby suzukakedai op', suzu?.op, 'tokyu');
+  const suzu2 = A.nearbyMatchStation({ name: 'すずかけ台', lines: ['東急田園都市線'] }, nIdx);
+  eq('nearby suzukakedai line op', suzu2?.op, 'tokyu');
+  const sel = A.nearbySelectStations([
+    { name: '成瀬', lines: ['JR横浜線'], distance: 1210 },
+    { name: '南町田グランベリーパーク', lines: ['東急田園都市線'], distance: 2000 },
+    { name: 'つきみ野', lines: ['東急田園都市線'], distance: 2020 },
+    { name: 'つくし野', lines: ['東京急行電鉄'], distance: 2050 },
+    { name: 'すずかけ台', lines: [], distance: 2100 },
+    { name: '町田', lines: ['東日本旅客鉄道'], distance: 2200 },
+    { name: '相模大野', lines: ['小田急電鉄'], distance: 2300 },
+  ], nIdx);
+  eq('nearby select count', sel.stations.length, 5);
+  eq('nearby select dt cap', sel.stations.filter((s) => ['南町田グランベリーパーク', 'つきみ野', 'つくし野', 'すずかけ台'].includes(s.name)).length, 2);
+  ok('nearby select all matched', sel.matched.every(Boolean));
+
   // 2. JR愛称
   eq('nickname', A.jrNicknameLabel({ nickname: '成田エクスプレス', nicknameNo: 27 }), '成田エクスプレス27号');
   eq('nickname dup', A.jrNicknameLabel({ nickname: '成田エクスプレス27号', nicknameNo: '27号' }), '成田エクスプレス27号');
@@ -188,32 +208,32 @@ const report = await page.evaluate(() => {
   const merged = A.mergeTimetableSupplement([...live],
     [{ time: hm(11), type: '急行', dest: '大井町', no: '55' },
      { time: hm(25), type: '急行', dest: '大井町', no: '56' }],
-    'tokyu', oshiage, oshiageIdx, 'up');
+    'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe tokyu operation', merged.length, 2);
   // 境界で番号が変わるケース: 番号不一致でも時刻・行先・種別で同一
   const live2 = [{ t: { no: '1234S', type: '各駅停車', dest: '押上〈スカイツリー前〉', delay: 0 }, idx: oshiageIdx - 1, depTime: hm(5) }];
   const merged2 = A.mergeTimetableSupplement([...live2],
     [{ time: hm(6), type: '各停', dest: '押上', no: '9876' }],
-    'metro', oshiage, oshiageIdx, 'up');
+    'metro', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe boundary renumber', merged2.length, 1);
   // 遅延列車: 補完は定刻、在線は見込み時刻（定刻+遅延）でも同一判定
   const live3 = [{ t: { no: '777', type: '急行', dest: '大井町', delay: 12 }, idx: oshiageIdx - 3, depTime: hm(17) }];
   const merged3 = A.mergeTimetableSupplement([...live3],
     [{ time: hm(5), type: '急行', dest: '大井町', no: '778' }],
-    'tokyu', oshiage, oshiageIdx, 'up');
+    'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe delayed scheduled', merged3.length, 1);
   // 補完同士の重複（同一エントリ二重取得）
   const merged4 = A.mergeTimetableSupplement([],
     [{ time: hm(20), type: '急行', dest: '大井町', no: '90' },
      { time: hm(20), type: '急行', dest: '大井町', no: '90' },
      { time: hm(20), type: '急行', dest: '大井町', no: '' }],
-    'tokyu', oshiage, oshiageIdx, 'up');
+    'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe supplement-supplement', merged4.length, 2);
   // 両数が違う同条件列車は消さない（併結・別編成の誤削除防止）
   const live5 = [{ t: { no: '111', type: '急行', dest: '大井町', delay: 0, cars: 10 }, idx: oshiageIdx - 2, depTime: hm(10) }];
   const merged5 = A.mergeTimetableSupplement([...live5],
     [{ time: hm(10), type: '急行', dest: '大井町', no: '112', cars: 8 }],
-    'tokyu', oshiage, oshiageIdx, 'up');
+    'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe cars differ keep', merged5.length, 2);
   // 同一行先・種別の在線2本: 補完1件は最寄り1本だけと同一判定し他は残す
   const live6 = [
@@ -222,7 +242,7 @@ const report = await page.evaluate(() => {
   const merged6 = A.mergeTimetableSupplement([...live6],
     [{ time: hm(11), type: '急行', dest: '大井町', no: '203' },
      { time: hm(21), type: '急行', dest: '大井町', no: '204' }],
-    'tokyu', oshiage, oshiageIdx, 'up');
+    'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe two live two supp', merged6.length, 2);
 
   // 11. 発車順: 時刻付き補完が近接在線より前に来ない

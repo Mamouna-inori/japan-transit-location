@@ -176,8 +176,28 @@ export function MyStationChips({ items, onPick }) {
    item: {label, sub, numHtml, star, starOn, chevron, choices:[{label,pressed,star}]}
    onPick(index), onChoice(itemIndex, choiceIndex), onStar(index) */
 export function MuiList({ items, onPick, onChoice, onStar, openIndex }) {
+  const listRef = useRef(null);
+  /* 駅行を開いたとき、方向チップが画面下に隠れる場合はチップが見える
+     ところまで最小限スクロールする（既に見えていれば動かさない） */
+  useEffect(() => {
+    if (openIndex == null || openIndex < 0 || !listRef.current) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const timer = setTimeout(() => {
+      const box = listRef.current?.querySelector('[data-picker-open]');
+      if (!box) return;
+      let pane = box.parentElement;
+      while (pane && pane.scrollHeight <= pane.clientHeight + 4) pane = pane.parentElement;
+      if (!pane) return;
+      const pr = pane.getBoundingClientRect(), br = box.getBoundingClientRect();
+      if (br.bottom > pr.bottom - 8) {
+        pane.scrollTo({ top: pane.scrollTop + (br.bottom - (pr.bottom - 8)),
+          behavior: reduced ? 'auto' : 'smooth' });
+      }
+    }, reduced ? 0 : 280);
+    return () => clearTimeout(timer);
+  }, [openIndex]);
   return (
-    <List disablePadding>
+    <List disablePadding ref={listRef}>
       {items.map((it, i) => (
         <React.Fragment key={i}>
           <ListItemButton onClick={() => onPick?.(i)} sx={{ px: 2, py: 1.25, gap: 2, borderRadius: 0 }}>
@@ -204,7 +224,7 @@ export function MuiList({ items, onPick, onChoice, onStar, openIndex }) {
           </ListItemButton>
           {it.choices && (
             <Collapse in={openIndex === i} timeout="auto" unmountOnExit>
-              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', px: 2, pb: 2, pl: 7 }}>
+              <Box data-picker-open sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', px: 2, pb: 2, pl: 7 }}>
                 {it.choices.map((c, j) => (
                   <Chip
                     key={j} label={c.label} clickable

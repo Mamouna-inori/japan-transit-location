@@ -774,6 +774,13 @@ await page.evaluate(() => {
 });
 await page.waitForFunction(() => window.__trainApp?.audit, null, { timeout: 30000 });
 await page.waitForTimeout(1000);
+// 自社線優先: 東急画面では東急の他路線チップが他社より先頭
+await page.evaluate(() => window.__trainApp.setOperator('tokyu'));
+await page.waitForTimeout(1200);
+const tokyuChips = await page.evaluate(() =>
+  [...document.querySelectorAll('#pane-depart [data-transfer]')].map((b) => b.textContent.trim()));
+console.log('transfer chips @tokyu:', tokyuChips.join(' / '));
+const selfFirstOk = tokyuChips.length >= 2 && tokyuChips[0].includes('東急');
 await page.evaluate(() => window.__trainApp.setOperator('sotetsu'));
 await page.waitForTimeout(1200);
 const chips = await page.evaluate(() =>
@@ -786,7 +793,7 @@ await page.evaluate(() => {
 await page.waitForTimeout(1500);
 const after = await page.evaluate(() => window.__trainApp.getState());
 console.log('after transfer:', after.operator, after.subtitle);
-const transferOk = chips.length >= 3 && after.operator === 'jr' && after.subtitle.includes('横浜');
+const transferOk = chips.length >= 3 && after.operator === 'jr' && after.subtitle.includes('横浜') && selfFirstOk;
 console.log('transfer check:', transferOk ? 'OK' : 'NG');
 console.log('page errors:', errors.slice(0, 3));
 const failed = ng > 0 || report.destChecks.some(([, ok]) => !ok) || errors.length > 0 || !transferOk || report.textBadgeCount > 0 || report.genDestMismatchCount > 0 || report.jrWrongSymCount > 0 || report.lineSymMissingUnexpected.length > 0;
