@@ -1378,7 +1378,7 @@ function greenCarMetaHtml(t){
    行先ナンバリング＋行先／枠付き停車駅一覧（時刻・停車駅見出し）。
    混雑情報は行先と停車駅案内の間（呼び出し側でこの順に置く）。 */
 function trainSheetHead(o){
- const sub=[o.no?`列車番号：${esc(o.no)}`:"",o.from?`${esc(displayDest(o.from))}発`:""].filter(Boolean).join("・");
+ const sub=[o.no?`${esc(o.noLabel||"列車番号")}：${esc(o.no)}`:"",o.from?`${esc(displayDest(o.from))}発`:""].filter(Boolean).join("・");
  return `<div class="sheet-head train-detail-head" style="--sheet-line:${esc(o.lineColor||"#0017c1")}">
   <div class="td-line">${esc(o.line||"")}</div>
   <div class="td-top"><div class="td-type">${o.typeHtml||""}</div>
@@ -4176,6 +4176,27 @@ function renderMore(keepScroll=true){
   のデータを利用しています。現在地は検索のときだけ送信され、保存されません。
   駅ナンバリングや路線記号の画像は、Wikimedia Commons などの
   公開素材を利用しています（出典・ライセンスは上記の各欄をご覧ください）。</p>
+  <p class="section-title">発車案内の補完情報の出典</p>
+  <p class="notice" style="padding:4px 20px">発車案内では、在線列車だけでは
+  先の列車が足りない場合に、時刻表をもとに列車を補って表示します
+  （補完列車）。補完列車の時刻・種別・行先と、開いたときの停車駅・時刻は、
+  次の取得元を利用しています。<br>
+  ・小田急・西武・相鉄・東急・京成・京急・阪急・阪神・南海・JR北海道・
+  JR東海・JR四国・JR東日本（どこトレ区間）: 各社の公式アプリ／公式サイトの
+  時刻表・列車詳細<br>
+  ・京王・つくばエクスプレス: NAVITIMEの時刻表（列車ごとの停車駅・時刻は
+  京王・つくばエクスプレスの公式データ）<br>
+  ・東京メトロ・都営地下鉄: 東京メトロ公式アプリ向けNAVITIMEの時刻表・
+  列車詳細<br>
+  ・京成・埼玉高速鉄道: 各社の公式時刻表（駅探の仕組みを利用）<br>
+  ・横浜市営地下鉄: 駅探（ekitan）の時刻表<br>
+  ・東武（北千住・守谷方面の一部駅のみ）: 東武鉄道公式時刻表<br>
+  ・JR東日本（在来線・新幹線）: JR東日本公式アプリの経路検索・
+  JR東海公式の新幹線発車情報<br>
+  補完列車の列車番号は、取得元に列車番号がある場合のみ表示します
+  （東急は列車番号ではなく運用番号を表示します）。取得元に停車駅・時刻が
+  無い列車は、種別ごとの停車駅パターン（下記）で表示するか、
+  取得できない旨を表示し、推測では表示しません。</p>
   <p class="section-title">停車駅パターンについて</p>
   <p class="notice" style="padding:4px 20px">列車ごとの停車駅・時刻が
   取得できない列車では、種別ごとの停車駅パターン（時刻なし）で
@@ -4733,7 +4754,7 @@ async function buildKeioDepart(){
     const navDir=navLine===2?(selK.dir==="down"?0:1):(selK.dir==="down"?1:0);
     const json=await genFetchJson(
      `${API_BASE}/navitime/timetable/keio/${hit[0]}/${navLine}/${navDir}?target=${timetableTarget()}`);
-    const entries=futureTimetableEntries(parseNavitimeTimetable(json),stName);
+    const entries=futureTimetableEntries(parseNavitimeTimetable(json,true),stName);
     const have=new Set(results.map(x=>normTrainNo("keio",x.t.code)).filter(Boolean));
     const syByType={"特急":1,"急行":2,"快速":3,"区間急行":5,"各駅停車":6,"京王ライナー":9,"臨時":10,"Mt.TAKAO":11};
     for(const e of entries){
@@ -4805,7 +4826,7 @@ function renderKeioDepart(keepScroll=true){
     line.stations.map(c=>keioStation(c)?.name||c),
     line.stations.indexOf(selK.station),selK.dir==="up"?-1:1)
   :[];
- const cards=String(selK.station).startsWith("S")?toeiDepartCards():keioDepart.map(({t,entry,dia},i)=>{
+ const cards=String(selK.station).startsWith("S")?toeiDepartCards():keioDepart.map(({t,entry,dia,supplement},i)=>{
   const di=(dia||[]).indexOf(entry);
   const nextStop=di>=0&&(dia||[])[di+1]&&(dia||[])[di+1].pa!=="1"?(dia||[]).slice(di+1).find(e=>e.pa==="1")?.sn?.replace("笹塚","笹塚"):"";
   const typeChange=t.syTr&&t.syTr!==t.sy&&KEIO_TYPES[t.syTr]
@@ -4815,7 +4836,7 @@ function renderKeioDepart(keepScroll=true){
    ?`途中で${destFinal}行きになります。`:"";
   return departRowHtml({
   key:"k_"+t.code,badgeCls:"k"+t.sy,typeName:KEIO_TYPES[t.sy]||"",dest:keioDest(t),destNumHtml:destNumKeio(keioDest(t)),
-  posHtml:posLineHtml(describePos(line.stations.map(c=>keioStation(c)?.name||c),
+  posHtml:supplement?"":posLineHtml(describePos(line.stations.map(c=>keioStation(c)?.name||c),
    keioTrainIndex(t,line),line.stations.indexOf(selK.station),t.up)),
   order:`${i+1}番目の列車`,
   timeHtml:`${esc(entry.ht)}<span class="suffix"> 発</span>`,
@@ -4850,7 +4871,8 @@ function renderKeioDepart(keepScroll=true){
   if(key.startsWith("t_")){
    const t=toeiTrains.find(x=>x.no===key.slice(2));
    if(t)toggleDepart(key,async()=>toeiStopsHtml(t));return;}
-  const t=keioTrains.find(x=>x.code===key.slice(2));
+  const t=keioTrains.find(x=>x.code===key.slice(2))
+   ||keioDepart.find(x=>x.t.code===key.slice(2))?.t;
   if(t)toggleDepart(key,()=>loadKeioStops(t));});
  const _kb=$("keioBannerBtn");if(_kb)_kb.onclick=()=>openDialog(`<div class="dialog-head"><h2>運行情報</h2></div>
   <div class="dialog-body">${esc(keioUnkou||"情報がありません")}</div>
@@ -5287,7 +5309,7 @@ function jrNormalize(data,screenCode){
      const cong=basic.congestionRate||{};
      const greenCong=basic.greenCarCongestionRate||{};
      out.push({
-      trainNo:t.trainNo||"",
+      trainNo:String(t.trainNo||"").trim(),
       typeFull:t.type?.fullName?.ja||"",typeAbbr:t.type?.abbreviated?.ja||t.type?.fullName?.ja||"",
       dest:stripPrefecture(basic.destination?.fullName?.ja||""),destAbbr:stripPrefecture(basic.destination?.abbreviated?.ja||""),
       nickname:basic.nickname?.valid?basic.nickname.ja||basic.nickname.name||"":"",
@@ -6115,7 +6137,8 @@ function renderToeiDepart(keepScroll=true){
    &&Math.abs((jrNowMin()+Math.abs(t.idx-stIdx)*2+(t.delay||0))-genTimeMin(e.time))<=3);
   if(dupIdx>=0){usedToei.add(dupIdx);continue;}
   list.push({no:e.no,type:e.type||"各駅停車",up:selT.dir==="up",idx:stIdx,delay:0,
-   dest:e.dest,from:e.fromName==="__START__"?l.stations[stIdx][1]:"",depTime:e.time,supplement:true});
+   dest:e.dest,from:e.fromName==="__START__"?l.stations[stIdx][1]:"",depTime:e.time,supplement:true,
+   stopsLoader:supplementStopsLoader("metro",e,[selT.station,selT.station,l.stations[stIdx][1]],null)});
   if(e.no)haveNo.add(normTrainNo("toei",e.no));}
  list.sort((a,b)=>{
   const av=a.depTime?genTimeMin(a.depTime):jrNowMin()+Math.abs(a.idx-stIdx)*2+(a.delay||0);
@@ -6140,7 +6163,7 @@ function renderToeiDepart(keepScroll=true){
     t.dest&&!l.stations.some(x=>x[1]===t.dest)?`${displayDest(t.dest)}方面へ直通します。`:"",
     t.from?`${t.from}発です。`:""]),
    womenHtml:womenLinkHtml({op:"toei",lineName:l.name,type:t.type,dest:t.dest}),
-    hasStops:false});}).join("");
+    hasStops:!!t.stopsLoader});}).join("");
  pane.innerHTML=`${operatorSwitchHtml()}${toeiBanner()}
   ${transferChipsHtml()}
   <button class="card station-head" id="toeiStationHead" style="border-left-color:${l.color}">
@@ -6155,7 +6178,15 @@ function renderToeiDepart(keepScroll=true){
   <div class="depart-list">${cards||`<p class="empty">表示できる列車がありません。</p>`}
    </div>`;
  bindToeiCommon(pane);
- bindDepartToggles(pane,key=>toggleDepart(key));
+ bindDepartToggles(pane,key=>toggleDepart(key,async()=>{
+  const t=list.find(x=>"to_"+x.no===key);
+  if(!t?.stopsLoader)return "";
+  const stops=await t.stopsLoader().catch(()=>null);
+  if(!stops?.length)return `<p class="empty">停車駅情報を取得できませんでした</p>`;
+  const si=stops.findIndex(x=>genNormName(x.name)===genNormName(l.stations[stIdx][1]));
+  return stops.slice(si>=0?si:0).map(x=>stopRowHtml({name:x.name,passing:x.passing,
+   numCode:x.num||"",numColor:l.color,lineColor:l.color,
+   timeHtml:x.passing?"":esc(x.time||x.plan||"")})).join("");}));
  $("toeiStationHead").onclick=()=>selectToei(selT.station,selT.dir==="up"?"down":"up");
  if(keepScroll)restoreScroll(pane,scroll);}
 function toeiOpStopsHtml(t){
@@ -6499,7 +6530,7 @@ async function renderSotetsuDepart(keepScroll=true){
    &&destsEquivalent(x.t.dest,e.dest)&&typesEquivalent(x.t.typeFull,e.type));
   if(dupIdx>=0){usedSotetsu.add(dupIdx);continue;}
   list.push({t:{trainNo:e.no,typeFull:e.type,typeAbbr:e.type,dest:e.dest,destId:e.destId,delay:e.delay||0,
-    cars:e.cars,up:selS.dir==="up",idx:stIdx,supplement:true,platform:e.platform},
+    cars:e.cars,up:selS.dir==="up",idx:stIdx,supplement:true,platform:e.platform,sotetsuStops:null},
    e:{planArrival:e.time,prospectArrival:e.time},sortKey:genTimeMin(e.time)});
   if(e.no)haveSotetsu.add(normTrainNo("sotetsu",e.no));}
  list.sort((a,b)=>(a.sortKey??9999)-(b.sortKey??9999));
@@ -6509,7 +6540,7 @@ async function renderSotetsuDepart(keepScroll=true){
   return departRowHtml({key:"so_"+t.trainNo,badgeCls:"",badgeStyle:`--bg:${color};--fg:#fff;--bd:${color}`,
    typeName:t.typeFull,dest:t.dest,destNumHtml:destNumSotetsu(t.dest,t),order:`${i+1}番目の列車`,
    timeHtml:`${late?`<s>${esc(e.planArrival)}</s> `:""}${esc(e.prospectArrival||e.planArrival||"")}<span class="suffix"> 頃発</span>`,
-   subHtml:`<span class="train-no">列車番号 ${esc(t.trainNo)}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
+   subHtml:`<span class="train-no">列車番号 ${esc(genNoDisp(t.tokyu?"tokyu":"sotetsu",t.trainNo))}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
    metaHtml:`<span>${t.cars?t.cars+"両":""}</span>`,
    posHtml:t.supplement?"":posLineHtml(describePos(l.stations.map(x=>x[2]),t.idx,stIdx,(t.up?sotetsuUpSign(l):-sotetsuUpSign(l))<0)),
    guideHtml:guideHtml([
@@ -6520,8 +6551,8 @@ async function renderSotetsuDepart(keepScroll=true){
     t.dest&&!SOTETSU_LINES.flatMap(x=>x.stations).some(x=>x[2]===t.dest)
      ?`${displayDest(t.dest)}方面へ直通します。`:""]),
    womenHtml:womenLinkHtml({op:"sotetsu",lineName:l.name,type:t.typeFull,dest:t.dest,cars:t.cars}),
-   hasStops:!!(t.sotetsuStops&&t.sotetsuStops.length),
-   stopsHtml:sotetsuStopsHtml(t)});}).join("");
+   hasStops:!!(t.sotetsuStops&&t.sotetsuStops.length)||!!t.supplement,
+   stopsHtml:t.sotetsuStops?sotetsuStopsHtml(t):undefined});}).join("");
  pane.innerHTML=`${operatorSwitchHtml()}${sotetsuBanner()}
   ${transferChipsHtml()}
   <button class="card station-head" id="sotetsuStationHead" style="border-left-color:${l.color}">
@@ -6546,7 +6577,11 @@ async function renderSotetsuDepart(keepScroll=true){
   <div class="depart-list">${cards||`<p class="empty">表示できる列車がありません。</p>`}
    </div>`;
  bindSotetsuCommon(pane);
- bindDepartToggles(pane,key=>toggleDepart(key));
+ bindDepartToggles(pane,key=>toggleDepart(key,async()=>{
+  const hit=list.find(x=>"so_"+x.t.trainNo===key);
+  if(!hit)return "";
+  if(!hit.t.sotetsuStops)await sotetsuStopsFor(hit.t);
+  return sotetsuStopsHtml(hit.t);}));
  $("sotetsuStationHead").onclick=()=>selectSotetsu(selS.station,selS.dir==="up"?"down":"up");
  if(keepScroll)restoreScroll(pane,scroll);}
 function sotetsuPassedFlags(stops,t){
@@ -9856,7 +9891,7 @@ function futureTimetableEntries(entries,stationName){
   .filter(e=>e.time&&genTimeMin(e.time)!=null&&genTimeMin(e.time)>=now-2)
   .filter(e=>!stationName||formalDest(e.dest)!==formalDest(stationName))
   .sort((a,b)=>genTimeMin(a.time)-genTimeMin(b.time));}
-function parseNavitimeTimetable(json){
+function parseNavitimeTimetable(json,padNo){
  const out=[];
  for(const tt of json?.timetables||[]){
   for(const hour of tt.operations||[]){
@@ -9865,7 +9900,7 @@ function parseNavitimeTimetable(json){
     const dest=destRaw.replace(/〔[^〕]*〕/g,"").replace("笹塚","笹塚");
     const change=destRaw.match(/〔([^〕]*)〕/)?.[1]||"";
     out.push({time:String(op.time||"").slice(11,16),type:normalizeTypeName(op.type),
-     dest,no:String(op.train_no||""),platform:String(op.platform||"").replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0)),
+     dest,no:padNo&&/^\d+$/.test(String(op.train_no||""))?String(op.train_no).padStart(4,"0"):String(op.train_no||""),platform:String(op.platform||"").replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0)),
      fromName:op.is_departure?"__START__":"",guide:change?`${change}。`:""});}}}
  return out;}
 function parseMetroTimetable(json,dirEndName){
@@ -10094,7 +10129,7 @@ async function fetchTimetableSupplement(op,line,station,dir){
    const d=await genFetchJson(
     `${API_BASE}/keihan/departures?station=${encodeURIComponent(station[1])}`);
    entries=(d.departures||[]).filter(e=>e.up===(dir==="up"))
-    .map(e=>({time:e.time,type:"",dest:e.dest,no:e.no||"",platform:"",
+    .map(e=>({time:e.time,type:e.type||"",dest:e.dest,no:e.no||"",wdf:e.wdf||"",platform:"",
      destNum:e.destNum||"",destNumScope:e.destNum?"keihan":"",fromName:""}));
   }else if(op==="jrhokkaido"){
    const d=await genFetchJson(
@@ -10103,8 +10138,8 @@ async function fetchTimetableSupplement(op,line,station,dir){
     const destIdx=line.stations.findIndex(s2=>String(s2[0])===String(e.destKey));
     const stIdx2=line.stations.indexOf(station);
     if(destIdx>=0&&(dir==="up"?destIdx>=stIdx2:destIdx<=stIdx2))continue;
-    entries.push({time:e.time,type:"",dest:JRH_EKI_NAMES[e.destKey]||"",
-     no:e.no||"",platform:"",fromName:e.start?"__START__":""});}
+    entries.push({time:e.time,type:e.type||"",dest:JRH_EKI_NAMES[e.destKey]||"",
+     no:e.no||"",senku:e.senku||"",cars:e.cars||null,platform:"",fromName:e.start?"__START__":""});}
   }else if(op==="jrcentral"&&line.id==="shinkansen"){
    const code=String(station[0]).replace(/^sk/,"");
    const d=await shinkansenFile(
@@ -10114,6 +10149,7 @@ async function fetchTimetableSupplement(op,line,station,dir){
     if(e.departureFlag)continue; /* 発車済みは在線側で出す */
     entries.push({time:shinkansenMinToTime(e.departureTime),type:name,
      dest:shinkansenStationName(e.terminalStation),no:String(e.trainNumber),
+     trainCode:String(e.train),
      platform:e.track?String(e.track):"",
      fromName:e.startingStationFlag?"__START__":""});}
   }else if(op==="jrcentral"){
@@ -10129,7 +10165,7 @@ async function fetchTimetableSupplement(op,line,station,dir){
     if(seen.has(k))continue;seen.add(k);
     const dm=String(e.dest||"").match(/^(.+)・他$/);
     entries.push({time:e.time,type:e.type||"普通",
-     dest:dm?jrCentralDest(dm[1],"他",e.nickname):e.dest,no:e.no||"",
+     dest:dm?jrCentralDest(dm[1],"他",e.nickname):e.dest,no:e.no||"",key:e.key||"",
      platform:"",fromName:e.fromName||""});}
   }else if(op==="jrshikoku"){
    const d=await genFetchJson(`${API_BASE}/jrshikoku/departures?station=${encodeURIComponent(stationName)}`);
@@ -10213,6 +10249,7 @@ async function fetchTimetableSupplement(op,line,station,dir){
     `${API_BASE}/tobu/timetable?linkId=${hit[0]}&nodeId=${hit[1]}&updown=${dir==="up"?0:1}`),line,stationName);}
   }
  }catch(e){entries=[];fetchOk=false;}
+ for(const e of entries)e.srcOp=secOp&&secOp!==op?secOp:op;
  const futureEntries=futureTimetableEntries(entries,stationName)
   .filter(e=>supplementEntryValid(op,line,station,stIdx,dir,e));
  /* 遅延で定刻を過ぎた在線列車の所定時刻を引くため、直近の過去分も保持する
@@ -10235,6 +10272,7 @@ async function fetchTimetableSupplement(op,line,station,dir){
    （東武・JR西等、公式在線に列車番号・停車駅が無い）は推測表示しない。 */
 function supplementStopsLoader(op,e,station,line){
  const no=String(e.no||"").trim();
+ op=e.srcOp||op; /* 直通区間は区間会社の経路で引く */
  if(op==="hanshin"&&e.stopsText){
   /* 行先案内 ikisaki の stp（停車駅テキスト、時刻なし）をそのまま展開 */
   const stp=String(e.stopsText).replace(/[\s　]+/g,"");
@@ -10250,7 +10288,69 @@ function supplementStopsLoader(op,e,station,line){
    const list=stp.split("、").map(t=>t.replace(/以遠各駅(?:に停車します)?$/,"")).filter(Boolean);
    if(e.dest&&list.length&&list[list.length-1]!==e.dest)list.push(e.dest);
    return list.length?list.map(name=>({name,time:"",plan:"",passing:false})):null;};}
+ if(op==="keihan"&&e.wdf){
+  return async()=>{
+   const d=await genFetchJson(`${API_BASE}/keihan/stops?wdf=${encodeURIComponent(e.wdf)}`);
+   return (d.stops||[]).map(x=>({name:x.name,num:x.num,numScope:"keihan",
+    time:/^\d{2}:\d{2}$/.test(x.time)?x.time:"",plan:/^\d{2}:\d{2}$/.test(x.time)?x.time:"",
+    passing:x.time==="99:99"})).filter(x=>x.name);};} 
+ if(op==="jrcentral"&&e.trainCode){
+  return shinkansenStopsLoader(e.trainCode,no,null);}
+ if(op==="jrcentral"&&e.key){
+  return async()=>{
+   const d=await genFetchJson(`${API_BASE}/jrcentral/stops?key=${encodeURIComponent(e.key)}`);
+   return (d.stops||[]).map(x=>({name:x.name,time:x.time||"",plan:x.plan||x.time||"",
+    passing:!!x.passing})).filter(x=>x.name);};} 
  if(!no)return null;
+ if(op==="tokyu"){
+  /* 駅時刻表の運用番号＋種別＋当駅で公式詳細が引ける（2026-12-27実測）。
+     列車番号（8桁）は補完データに無いため表示は運用番号と明記する */
+  const m=String(station[0]).match(/^tokyu-[a-z]+-(.+)$/);
+  const stId=m?m[1]:station[0];
+  const lineId=String(stId).split("-")[0];
+  if(!/^[a-z]{2}-/.test(stId)||!e.kindRaw)return null;
+  return async()=>{
+   const dd=await tokyuTrackingDetail({line_id:lineId,
+    tid_operation_number:no,tid_train_number:"",
+    train_kind:e.kindRaw,delay_time:"0",
+    direction:e.up?"UP":"DOWN",position_id:stId,position_type:"STATION",
+    tid_orchestration_number:"",tid_affiliation:"",number_of_cars:""});
+   return (dd.planning||[]).map(x=>({name:x.station?.name||"",
+    time:(x.expected_time||x.departure_time||"").slice(0,5),
+    plan:(x.departure_time||"").slice(0,5),
+    passing:!!x.nonstop})).filter(x=>x.name);};}
+ if(op==="jrshikoku"){
+  return async()=>{
+   const d=await genFetchJson(`${API_BASE}/jrshikoku/stops?no=${encodeURIComponent(no)}`);
+   return (d.stops||[]).map(x=>({name:x.name,time:x.time||"",plan:x.time||"",
+    passing:false})).filter(x=>x.name);};}
+ if(op==="jrhokkaido"&&e.senku){
+  return async()=>{
+   const daiya=await jrhDaiya(e.senku);
+   const hit=daiya.find(x=>String(x.cbango)===no);
+   if(!hit)return null;
+   return (hit.stations||[]).map(x=>({name:JRH_EKI_NAMES[x.key]||"",
+    time:String(x.time||"").slice(0,5),plan:String(x.time||"").slice(0,5),
+    passing:false})).filter(x=>x.name);};}
+ if(op==="hankyu"){
+  /* 詳細には行先IDが要る。駅時刻表に無いため在線位置から
+     同じ運用番号／同じ行先の line_destination_id を引く */
+  const posLines=line.posLines||[];
+  if(!posLines.length)return null;
+  return async()=>{
+   for(const posLine of posLines){
+    const d=await genFetchJson(`${API_BASE}/hankyu/positions/${posLine}`).catch(()=>null);
+    const rows=d?.positions||[];
+    const hit=rows.find(r=>String(r.operation_number)===no)
+     ||rows.find(r=>r.destination===e.dest);
+    if(!hit)continue;
+    const dd=await genFetchJson(`${API_BASE}/hankyu/detail?line=${posLine}&op=${encodeURIComponent(no)}&dest=${encodeURIComponent(hit.line_destination_id)}`);
+    const tt=dd?.train?.train_timetable||[];
+    if(tt.length)return tt.map(x=>{const en=HANKYU_DEST_NUM[x.station_name];
+     return{name:x.station_name,num:en?en[0]:"",numScope:en?en[1]:"",
+      time:x.time_real||x.time||"",plan:x.time||"",passing:!x.time};})
+     .filter(x=>x.name);}
+   return null;};}
  if(op==="jrdoko"){
   return async()=>{
    const d=await genFetchJson(
@@ -10360,7 +10460,9 @@ function mergeTimetableSupplement(list,entries,op,station,stIdx,dir,lineArg){
   if(!suppLoader&&patternPassesStation(op,
    {originOp:op,type:e.type||"",dest:e.dest,up:dir==="up",
     fromName:e.fromName==="__START__"?station[2]:""},line,stIdx))continue;
-  list.push({t:{originOp:op,key:op+"_tt_"+(e.no||e.time+"_"+e.dest),no:e.no||"",
+  e.up=dir==="up";
+  list.push({t:{originOp:e.srcOp||op,key:op+"_tt_"+(e.no||e.time+"_"+e.dest),no:e.no||"",
+    noLabel:(e.srcOp||op)==="tokyu"?"運用番号":"",
     type:e.type||"",kindRaw:e.kindRaw||"",dest:e.dest,destNum:e.destNum||"",
     destNumScope:e.destNumScope||"",delay:0,cars:e.cars||null,up:dir==="up",
     platform:e.platform||"",fromName:e.fromName==="__START__"?station[2]:"",
@@ -10402,7 +10504,14 @@ async function renderGenDepart(op,keepScroll=true){
        type:SEIBU_TYPES[String(x.trainType)]||"",dest:x.destination||"",
        delay:x.delay||0,cars:null,up:wantDir==="up",platform:x.platform||"",
        fromName:x.isStarting?station[2]:"",note:"",
-       stopsLoader:null,_supplement:true},
+       stopsLoader:async()=>{
+        const dd=await genFetchJson("https://train.seibuapp.jp/trainfo-api/ti/v1.0/trains"
+         +`?lineId=${encodeURIComponent(line.id)}&detail=1&trainNo=${encodeURIComponent(x.trainNo)}`);
+        const hit=(dd.train||[])[0];
+        const stops=(hit?.timetable||[]).map(y=>({name:y.stationName||"",num:y.stationNo||"",
+         time:hhmmFmt(y.estimatedTime||y.scheduledTime),plan:hhmmFmt(y.scheduledTime),
+         passed:!!y.isPast,passing:!y.scheduledTime})).filter(y=>y.name);
+        return stops.length?stops:null;},_supplement:true},
       idx:stIdx,depTime:tm.slice(0,2)+":"+tm.slice(2),platform:x.platform||""});
      have.add(normTrainNo(op,x.trainNo));}}
    list=sortDepartList(list,stIdx).slice(0,40);
@@ -10426,7 +10535,7 @@ async function renderGenDepart(op,keepScroll=true){
     typeHtml:isFLinerTrain(t)?flinerLogoHtml("in-badge")+esc(genDisplayType(op,line,t)):"",
     dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
     destNumHtml:genDestNum(op,line,t.dest,t),order:`${i+1}番目の列車`,timeHtml,
-    subHtml:(t.no?`<span class="train-no">列車番号 ${esc(genNoDisp(trainOriginOp(t,op),t.no))}</span>`:"")
+    subHtml:(t.no?`<span class="train-no">${esc(t.noLabel||"列車番号")} ${esc(genNoDisp(trainOriginOp(t,op),t.no))}</span>`:"")
      +((platform||t.platform)?`<span>${esc(platformLabel(platform||t.platform))}</span>`:"")
      +(t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""),
     metaHtml:`<span>${t.cars?t.cars+"両":""}</span>${t.vehicleLabel?`<span>${esc(t.vehicleLabel)}</span>`:""}${peopleHtml(crowdLevelOf(t))}${greenCarMetaHtml(t)}`,
@@ -10828,7 +10937,7 @@ async function showGenTrainSheet(op,t){
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:genTrainSystemLabel(op,t,line),lineColor:segColor,
    typeHtml:`<span class="type-chip" style="${typeStyleCss(style)}">${isFLinerTrain(t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,t)):esc(genDisplayType(op,line,t)||"－")}</span>`,
-   trainName,no:t.no?genNoDisp(trainOriginOp(t,op),t.no):"",from:t.fromName||"",cars:t.cars||"",
+   trainName,no:t.no?genNoDisp(trainOriginOp(t,op),t.no):"",noLabel:t.noLabel||"",from:t.fromName||"",cars:t.cars||"",
    destNumHtml:genDestNum(op,line,t.dest,t),
    dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
    destSuffix:!!(t.dest&&!/方面$/.test(t.dest)),delay:t.delay||0,

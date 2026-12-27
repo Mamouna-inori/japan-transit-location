@@ -702,6 +702,7 @@ function htmlTimetableText(html) {
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (mm, n) => String.fromCodePoint(+n))
     .replace(/\s+/g, " ").trim();
   const entries = [];
   const re = /(?:^|\s)([0-9]{1,2})\s*[:：]\s*([0-9]{2})(?=\s|$)/g;
@@ -710,15 +711,28 @@ function htmlTimetableText(html) {
     entries.push({ time: m[1].padStart(2, "0") + ":" + m[2],
       raw: text.slice(m.index, m.index + 80).trim() });
   }
-  /* 駅探形式（時ブロック＋分列挙）にも対応する */
+  /* 駅探形式（時ブロック＋分列挙）にも対応する。
+     凡例（「あ・・・あざみ野」「浦−浦賀」）を展開し、
+     「[普通]あ 48」「浦 24」のような略号＋分を種別・行先付きで返す。
+     凡例が無い略号は展開しない（推測しない）。 */
   if (entries.length < 20) {
-    const hourRe = /(?:^|\s)([0-9]{1,2})\s+((?:\[[^\]]+\]\S*\s+|[0-9]{2}\s+){2,})/g;
+    const legend = {};
+    for (const lm of text.matchAll(/(?:^|\s)(\S{1,2})(?:・・・|−|-|=)\s*([^\s／/、]+)/g)) {
+      if (!legend[lm[1]]) legend[lm[1]] = lm[2];
+    }
+    const hourRe = /(?:^|\s)([0-9]{1,2})\s+((?:\[[^\]]+\]\S*\s+[0-9]{2}\s+|\S{1,2}\s+[0-9]{2}\s+|[0-9]{2}\s+){2,})/g;
     while ((m = hourRe.exec(text)) && entries.length < 800) {
       const hour = m[1].padStart(2, "0");
-      const mins = m[2].match(/\[[^\]]+\]\S*|[0-9]{2}/g) || [];
-      for (const token of mins) {
+      const tokens = m[2].match(/\[[^\]]+\]\S*\s+[0-9]{2}|\S{1,2}\s+[0-9]{2}|[0-9]{2}/g) || [];
+      for (const token of tokens) {
         const mm = token.match(/([0-9]{2})$/);
-        if (mm) entries.push({ time: hour + ":" + mm[1], raw: token });
+        if (!mm) continue;
+        let raw = token;
+        const bm = token.match(/^(\[[^\]]+\])(\S*)\s+[0-9]{2}$/);
+        const am = token.match(/^(\S{1,2})\s+[0-9]{2}$/);
+        if (bm && legend[bm[2]]) raw = bm[1] + legend[bm[2]];
+        else if (am && legend[am[1]] && !/^[0-9]+$/.test(am[1])) raw = legend[am[1]];
+        entries.push({ time: hour + ":" + mm[1], raw });
       }
     }
   }
@@ -891,8 +905,8 @@ async function handleJrHokkaido(request, url) {
       try {
         const up = await fetch("https://www3.jrhokkaido.co.jp/webunkou/json/daiya/daiya_" + senku + ".json",
           { headers: { "User-Agent": "Mozilla/5.0" } });
-        const data = await up.json();
-        const trains = data.today || [];
+        const data = JSON.parse((await up.text()).replace(/^\uFEFF/, ""));
+        const trains = (data.today || []).map((tr) => ({ ...tr, _senku: senku }));
         jrhDaiyaCache.set(senku, { at: Date.now(), trains });
         return trains;
       } catch (e) { return []; }
@@ -903,7 +917,9 @@ async function handleJrHokkaido(request, url) {
       const i = stops.findIndex((x) => String(x.key) === station);
       if (i < 0 || i === stops.length - 1) continue;
       departures.push({ time: String(stops[i].time || "").slice(0, 5),
-        destKey: tr.shuEkiKey || "", no: String(tr.cbango || ""), start: i === 0 });
+        destKey: tr.shuEkiKey || "", no: String(tr.cbango || ""), start: i === 0,
+        senku: tr._senku || "", type: tr.name ? "特急" : "普通",
+        cars: tr.ryosu || null });
     }
     departures.sort((a, b) => a.time.localeCompare(b.time));
     return jsonResponse(request, { departures });
@@ -934,7 +950,7 @@ async function keihanStartList() {
       num: "KH" + String(s.stationNumber).slice(0, 2),
       name: s.stationNameJp, time: s.stationDepTime,
     }));
-    const rec = { wdf: String(t.wdfBlockNo), stops };
+    const rec = { wdf: String(t.wdfBlockNo), type: t.trainTypeNameJp || t.trainType || "", stops };
     byWdf.set(rec.wdf, rec);
     trains.push(rec);
   }
@@ -970,7 +986,7 @@ async function handleKeihan(request, url) {
       const destNo = +dest.num.slice(2);
       /* 方向: 中之島・交野・宇治方面は下り、本線は番号が増える向きが出町柳方面（上り） */
       const up = destNo >= 51 ? false : destNo > +station.slice(2);
-      out.push({ time: t.stops[i].time, dest: dest.name, destNum: dest.num, up });
+      out.push({ time: t.stops[i].time, dest: dest.name, destNum: dest.num, up, wdf: t.wdf, type: t.type || "" });
     }
     out.sort((a, b) => a.time.localeCompare(b.time));
     return jsonResponse(request, { departures: out }, 200,
@@ -1396,7 +1412,7 @@ async function handleJrCentral(request, url) {
           && (t.dest === "高松" || t.dest === "琴平"))
           ? t.dest + "・出雲市"
           : (t.dest2 ? t.dest + "・" + t.dest2 : t.dest),
-        no: t.no, platform: "", fromName: i === 0 ? "__START__" : "",
+        no: t.no, key: t.key || "", platform: "", fromName: i === 0 ? "__START__" : "",
       });
     }
     out.sort((a, b) => a.time.localeCompare(b.time));
