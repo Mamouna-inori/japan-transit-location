@@ -201,6 +201,30 @@ const report = await page.evaluate(() => {
   ok('bus no match higashi', !A.busStopMatches('南中学校前', '東'));
   ok('bus no match asahi', !A.busStopMatches('南中学校前', '旭駅'));
   ok('bus no match middle', !A.busStopMatches('中学校', '南中学校前'));
+  // 英数字・カタカナの全角/半角はどちらで入力しても一致する
+  ok('bus match half kana', A.busStopMatches('ｲｵﾝ', 'イオンモール座間'));
+  ok('bus match full kana vs half stop',
+    A.busStopMatches('イオン', 'ｲｵﾝﾓｰﾙ座間'));
+  ok('bus match half digit', A.busStopMatches('1丁目', 'つきみ野１丁目'));
+  ok('bus match full digit', A.busStopMatches('１丁目', '恵比寿1丁目'));
+  ok('bus match full alpha', A.busStopMatches('ＪＲ', 'JR町田駅前'));
+  ok('bus match lower alpha', A.busStopMatches('jr', 'ＪＲ町田駅前'));
+  ok('bus match dakuten half kana',
+    A.busStopMatches('ｶﾞｰﾃﾞﾝ', 'ガーデン前'));
+  // 検索語の表記ゆれ生成（各社APIへ送る分）
+  eq('bus variants kana', A.busQueryVariants('ｲｵﾝ').join('/'),
+    'イオン/ｲｵﾝ');
+  eq('bus variants digit', A.busQueryVariants('1丁目').join('/'),
+    '1丁目/１丁目');
+  eq('bus variants full digit', A.busQueryVariants('１丁目').join('/'),
+    '1丁目/１丁目');
+  eq('bus variants kanji only', A.busQueryVariants('町田駅前').join('/'),
+    '町田駅前');
+  ok('bus variants alpha', A.busQueryVariants('ＪＲ').includes('JR') &&
+    A.busQueryVariants('ＪＲ').includes('ＪＲ'));
+  ok('bus variants lower alpha',
+    A.busQueryVariants('jr').includes('JR') &&
+    A.busQueryVariants('jr').includes('ＪＲ'));
 
   // 2. JR愛称
   eq('nickname', A.jrNicknameLabel({ nickname: '成田エクスプレス', nicknameNo: 27 }), '成田エクスプレス27号');

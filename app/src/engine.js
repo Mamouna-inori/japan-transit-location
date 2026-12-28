@@ -4502,17 +4502,59 @@ function busFavKey(f){return f.company+"|"+f.stop;}
 /* バス停検索は前方一致または後方一致のみ。各社の検索APIは読み仮名や
    部分一致で無関係な停留所も返す（「南中学校前」検索で「東」「旭駅」
    等が混ざっていた）ため、表示側で一致するものだけに絞る。 */
+/* 英数字・カタカナの全角/半角は入力・停留所名のどちらでも吸収する。
+   照合はNFKC正規化（全角英数字→半角、半角カナ→全角）＋英字大小無視。
+   ただし各社の検索API自体は表記ゆれを吸収しないことが多い
+   （半角カナや半角数字では候補が返らない会社を実測）ため、
+   検索語の表記ゆれを複数送って結果を統合する。 */
+function busNormText(x){
+ return String(x||"").normalize("NFKC").replace(/[\s　]/g,"").toLowerCase();}
 function busStopMatches(q,stop){
- const norm=x=>String(x||"").normalize("NFKC").replace(/[\s　]/g,"");
- const nq=norm(q),ns=norm(stop);
+ const nq=busNormText(q),ns=busNormText(stop);
  return !!nq&&(ns.startsWith(nq)||ns.endsWith(nq));}
+const BUS_HALF_KANA={"ァ":"ｧ","ィ":"ｨ","ゥ":"ｩ","ェ":"ｪ","ォ":"ｫ",
+ "ャ":"ｬ","ュ":"ｭ","ョ":"ｮ","ッ":"ｯ","ー":"ｰ","ア":"ｱ","イ":"ｲ","ウ":"ｳ",
+ "エ":"ｴ","オ":"ｵ","カ":"ｶ","キ":"ｷ","ク":"ｸ","ケ":"ｹ","コ":"ｺ","サ":"ｻ",
+ "シ":"ｼ","ス":"ｽ","セ":"ｾ","ソ":"ｿ","タ":"ﾀ","チ":"ﾁ","ツ":"ﾂ","テ":"ﾃ",
+ "ト":"ﾄ","ナ":"ﾅ","ニ":"ﾆ","ヌ":"ﾇ","ネ":"ﾈ","ノ":"ﾉ","ハ":"ﾊ","ヒ":"ﾋ",
+ "フ":"ﾌ","ヘ":"ﾍ","ホ":"ﾎ","マ":"ﾏ","ミ":"ﾐ","ム":"ﾑ","メ":"ﾒ","モ":"ﾓ",
+ "ヤ":"ﾔ","ユ":"ﾕ","ヨ":"ﾖ","ラ":"ﾗ","リ":"ﾘ","ル":"ﾙ","レ":"ﾚ","ロ":"ﾛ",
+ "ワ":"ﾜ","ヲ":"ｦ","ン":"ﾝ","・":"･","ガ":"ｶﾞ","ギ":"ｷﾞ","グ":"ｸﾞ","ゲ":"ｹﾞ",
+ "ゴ":"ｺﾞ","ザ":"ｻﾞ","ジ":"ｼﾞ","ズ":"ｽﾞ","ゼ":"ｾﾞ","ゾ":"ｿﾞ","ダ":"ﾀﾞ",
+ "ヂ":"ﾁﾞ","ヅ":"ﾂﾞ","デ":"ﾃﾞ","ド":"ﾄﾞ","バ":"ﾊﾞ","ビ":"ﾋﾞ","ブ":"ﾌﾞ",
+ "ベ":"ﾍﾞ","ボ":"ﾎﾞ","パ":"ﾊﾟ","ピ":"ﾋﾟ","プ":"ﾌﾟ","ペ":"ﾍﾟ","ポ":"ﾎﾟ",
+ "ヴ":"ｳﾞ"};
+function busQueryVariants(q){
+ const raw=String(q||"").trim();
+ const nfkc=raw.normalize("NFKC");
+ const fullAlnum=s=>s.replace(/[!-~]/g,
+  ch=>String.fromCharCode(ch.charCodeAt(0)+0xFEE0));
+ const halfKana=s=>[...s].map(ch=>BUS_HALF_KANA[ch]||ch).join("");
+ const forms=[nfkc];
+ if(/[ァ-ヶー・]/.test(nfkc))forms.push(halfKana(nfkc));
+ if(/[!-~]/.test(nfkc))forms.push(fullAlnum(nfkc));
+ if(/[a-z]/.test(nfkc))forms.push(nfkc.toUpperCase(),
+  fullAlnum(nfkc.toUpperCase()));
+ forms.push(raw);
+ return [...new Set(forms)].filter(Boolean);}
 async function busSearchStops(companyId,q){
  const c=BUS_COMPANIES.find(x=>x.id===companyId);
- const d=await genFetchJson(c.stopsUrl(q));
- return (d.stops||[]).map(s=>typeof s==="string"
-  ?{company:companyId,stop:s,code:s}
-  :{company:companyId,stop:s.name,code:s.code})
-  .filter(h=>busStopMatches(q,h.stop));}
+ const variants=busQueryVariants(q);
+ const results=await Promise.all(variants.map(async v=>{
+  try{const d=await genFetchJson(c.stopsUrl(v));return d.stops||[];}
+  catch(e){return null;}}));
+ if(results.every(r=>r===null))throw new Error("bus stops search failed");
+ const seen=new Set(),out=[];
+ for(const stops of results){
+  if(!stops)continue;
+  for(const s of stops){
+   const h=typeof s==="string"
+    ?{company:companyId,stop:s,code:s}
+    :{company:companyId,stop:s.name,code:s.code};
+   const key=h.code+"|"+h.stop;
+   if(seen.has(key)||!busStopMatches(q,h.stop))continue;
+   seen.add(key);out.push(h);}}
+ return out;}
 /* 収録会社が増えたため、全社一斉取得は同時実行数を制限する。
    ブラウザの同一ホスト接続数でキュー待ちし、タイムアウトで
    失敗扱いになるのを防ぐ。 */
@@ -4556,7 +4598,9 @@ async function busSearchInner(q){
   if(failCount>=BUS_COMPANIES.length)throw new Error("all companies failed");
   const hits=perCompany.flat();
   /* 表示は上位10件に絞るため、完全一致→前方一致→後方一致の順に並べる */
-  const rank=h=>h.stop===q?0:h.stop.startsWith(q)?1:2;
+  const nq=busNormText(q);
+  const rank=h=>busNormText(h.stop)===nq?0
+   :busNormText(h.stop).startsWith(nq)?1:2;
   hits.sort((a,b)=>rank(a)-rank(b)||a.stop.length-b.stop.length||
    a.stop.localeCompare(b.stop,"ja"));
   busStopHits=hits;
@@ -11300,7 +11344,7 @@ window.__trainApp={
     nostops:st.trains.filter(t=>!t.stopsLoader).slice(0,8)
      .map(t=>({originOp:t.originOp,type:t.type,dest:t.dest,no:t.no,note:t.note||""}))};},
   jrUtsunomiyaExtendedScreen,jrChuoExtendedScreen,
-  stationIndexByName,nearbyMatchStation,nearbyMatchStations,nearbyLineLabel,nearbySelectStations,busStopMatches},
+  stationIndexByName,nearbyMatchStation,nearbyMatchStations,nearbyLineLabel,nearbySelectStations,busStopMatches,busQueryVariants},
  getState:()=>({view,operator,autoRefresh,themePref,lang,busy:busyVisible,busyLabel,refreshing:refreshingUi,manualRefreshing:manualRefreshingUi,
   dark:document.documentElement.dataset.theme==="dark",
   title:document.getElementById("appTitle")?.textContent||"",
