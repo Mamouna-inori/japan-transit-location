@@ -1023,5 +1023,16 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
   #pane-depart .operator-bars{display:none}
 }
 
-/* 種別帯の縁取り（実車表示が白地に色縁取りの種別用。単色帯では同色で見えない） */
+/* 種別帯の縁取り（実車表示が白地に色縁取りの種別用。単色帯では同色で見えない）。
+   帯は四角形のままだと、本体の角丸五角形クリップで四角側の角の
+   縁取りが切れて見える（相鉄特急・新宿で指摘）。帯の四角側の角にも
+   本体と同じ角丸11pxを付け、クリップ側の角も二次ベジェから半径11pxの
+   円弧に替えて、縁取りが角を回って途切れないようにする。
+   重ね下層（.stack-layer）も本体と同形に揃える。 */
 .train-card .band{box-shadow:inset 0 0 0 2px var(--bd)}
+.train-card.up .band{border-radius:0 0 11px 11px}
+.train-card.down .band{border-radius:11px 11px 0 0}
+.train-card.up .body{clip-path:path("M11 124 L71 124 A11 11 0 0 0 82 113 L82 38 Q82 32 77 28 L47 4 Q41 0 35 4 L5 28 Q0 32 0 38 L0 113 A11 11 0 0 0 11 124 Z")}
+.train-card.down .body{clip-path:path("M11 0 L71 0 A11 11 0 0 1 82 11 L82 86 Q82 92 77 96 L47 120 Q41 124 35 120 L5 96 Q0 92 0 86 L0 11 A11 11 0 0 1 11 0 Z")}
+.train-card.up .stack-layer{clip-path:path("M11 124 L71 124 A11 11 0 0 0 82 113 L82 38 Q82 32 77 28 L47 4 Q41 0 35 4 L5 28 Q0 32 0 38 L0 113 A11 11 0 0 0 11 124 Z")!important}
+.train-card.down .stack-layer{clip-path:path("M11 0 L71 0 A11 11 0 0 1 82 11 L82 86 Q82 92 77 96 L47 120 Q41 124 35 120 L5 96 Q0 92 0 86 L0 11 A11 11 0 0 1 11 0 Z")!important}

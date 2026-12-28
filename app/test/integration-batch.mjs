@@ -115,6 +115,25 @@ const report = await page.evaluate(() => {
   ok('tokyu ts parts', A.typeNameHtml('通勤特急', tt).includes('#d82116') && A.typeNameHtml('通勤特急', tt).includes('#e67e00'));
   ok('tokyu ts abbr parts', A.typeNameHtml('通特', tt).includes('>通<') && A.typeNameHtml('通特', tt).includes('>特<'));
   ok('tokyu ts band parts', A.bandHtml('通特・元町・中華街', '10両', '', '', tt).includes('#d82116'));
+  // 種別帯の縁取りが本体の角丸クリップで切れない: 帯の四角側にも角丸11px
+  for (const [dir, want] of [['up', '0px 0px 11px 11px'], ['down', '11px 11px 0px 0px']]) {
+    const el = document.createElement('div');
+    el.innerHTML = `<button class="train-card ${dir}" style="--bg:#111;--fg:#4caf50;--bd:#4caf50">`
+      + '<div class="body-wrap"><div class="body"><div class="band"></div></div></div></button>';
+    document.body.appendChild(el);
+    eq(`band radius ${dir}`, getComputedStyle(el.querySelector('.band')).borderRadius, want);
+    el.remove();
+  }
+  // 発車案内バッジ・詳細チップの縁取りは実border（角丸内側で途切れない）
+  for (const cls of ['type-badge', 'type-chip']) {
+    const el = document.createElement('span');
+    el.className = cls;
+    el.style.cssText = '--bg:#fff;--fg:#e67e00;--bd:#f39800';
+    document.body.appendChild(el);
+    const cs = getComputedStyle(el);
+    ok(`${cls} border`, cs.borderTopWidth === '2px' && cs.borderTopStyle === 'solid');
+    el.remove();
+  }
   // JR快速は系統で色が違う / 中央各停は黄地黒文字
   eq('jr chuo rapid', A.jrTypeStyle('快速', '', {}, '中央線快速・青梅線・五日市線').bg, '#f15a22');
   eq('jr keihin rapid', A.jrTypeStyle('快速', '', {}, '京浜東北線・根岸線').bg, '#e75480');
