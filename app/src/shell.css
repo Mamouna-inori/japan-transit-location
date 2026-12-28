@@ -1028,7 +1028,13 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
    縁取りが切れて見える（相鉄特急・新宿で指摘）。帯の四角側の角にも
    本体と同じ角丸11pxを付け、クリップ側の角も二次ベジェから半径11pxの
    円弧に替えて、縁取りが角を回って途切れないようにする。
-   重ね下層（.stack-layer）も本体と同形に揃える。 */
+   重ね下層（.stack-layer）も本体と同形に揃える。
+   あわせて本体 .body の border-radius を0にする。旧CSSの
+   .train-card.up/down .body{border-radius:16px} が詳細度で勝って残り、
+   overflow:hidden の16px角丸クリップが帯の11px縁取りの斜め部分を
+   切り取っていた（東急通勤特急・東武普通で再指摘）。形は
+   clip-path の五角形だけに任せる。 */
+.train-card.up .body,.train-card.down .body{border-radius:0}
 .train-card .band{box-shadow:inset 0 0 0 2px var(--bd)}
 .train-card.up .band{border-radius:0 0 11px 11px}
 .train-card.down .band{border-radius:11px 11px 0 0}

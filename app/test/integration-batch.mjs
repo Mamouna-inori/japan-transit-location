@@ -122,6 +122,9 @@ const report = await page.evaluate(() => {
       + '<div class="body-wrap"><div class="body"><div class="band"></div></div></div></button>';
     document.body.appendChild(el);
     eq(`band radius ${dir}`, getComputedStyle(el.querySelector('.band')).borderRadius, want);
+    // 本体に旧CSSのborder-radius:16pxが残るとoverflow:hiddenの
+    // 16px角丸クリップが帯の縁取り斜め部分を切り取るため0であること
+    eq(`body radius ${dir}`, getComputedStyle(el.querySelector('.body')).borderRadius, '0px');
     el.remove();
   }
   // 発車案内バッジ・詳細チップの縁取りは実border（角丸内側で途切れない）
