@@ -108,6 +108,31 @@ const report = await page.evaluate(() => {
   ok('band missing type dash', A.bandHtml('・森林公園', '10両', '').includes('－・森林公'));
   ok('band no UA', !A.bandHtml('UNDER ARC・森林公園', '10両', '').includes('UA'));
 
+  // 種別表示色（実車表示）: 東急通勤特急は白地・橙縁取り・通勤赤/特急橙
+  const tt = A.typeStyleFor('tokyu', '通勤特急');
+  eq('tokyu ts bg', tt.bg, '#ffffff');
+  eq('tokyu ts bd', tt.bd, '#f39800');
+  ok('tokyu ts parts', A.typeNameHtml('通勤特急', tt).includes('#d82116') && A.typeNameHtml('通勤特急', tt).includes('#e67e00'));
+  ok('tokyu ts abbr parts', A.typeNameHtml('通特', tt).includes('>通<') && A.typeNameHtml('通特', tt).includes('>特<'));
+  ok('tokyu ts band parts', A.bandHtml('通特・元町・中華街', '10両', '', '', tt).includes('#d82116'));
+  // JR快速は系統で色が違う / 中央各停は黄地黒文字
+  eq('jr chuo rapid', A.jrTypeStyle('快速', '', {}, '中央線快速・青梅線・五日市線').bg, '#f15a22');
+  eq('jr keihin rapid', A.jrTypeStyle('快速', '', {}, '京浜東北線・根岸線').bg, '#e75480');
+  eq('jr saikyo rapid', A.jrTypeStyle('快速', '', {}, '埼京線・川越線').bg, '#1565c0');
+  eq('jr chuo local fg', A.jrTypeStyle('各駅停車', '', {}, '中央線快速・青梅線・五日市線').fg, '#222222');
+  // 相鉄直通は黒地方面色、線内は色地
+  eq('sotetsu through bg', A.sotetsuTypeStyle({ typeFull: '特急', dest: '池袋' }).bg, '#222222');
+  eq('sotetsu through fg', A.sotetsuTypeStyle({ typeFull: '特急', dest: '池袋' }).fg, '#ff4da6');
+  eq('sotetsu jr through fg', A.sotetsuTypeStyle({ typeFull: '各駅停車', dest: '新宿' }).fg, '#4caf50');
+  eq('sotetsu local bg', A.sotetsuTypeStyle({ typeFull: '特急', dest: '横浜' }).bg, '#f39800');
+  // 白地色文字の代表（JR西快速・近鉄急行・東武普通・小田急通勤急行）
+  eq('jrwest rapid bg', A.typeStyleFor('jrwest', '快速').bg, '#ffffff');
+  eq('kintetsu express bg', A.typeStyleFor('kintetsu', '急行').bg, '#ffffff');
+  eq('tobu local bg', A.typeStyleFor('tobu', '普通').bg, '#ffffff');
+  eq('odakyu commuter express fg', A.typeStyleFor('odakyu', '通勤急行').fg, '#b80811');
+  eq('seibu commuter express fg', A.typeStyleFor('seibu', '通勤急行').fg, '#222222');
+  eq('keio express bg', A.typeStyleFor('keio', '急行').bg, '#0ca73d');
+
   // 近い駅: 路線情報なし（OSM補完）の直通区間駅は自社画面へ、
   // 同一路線2駅まで・合計5駅
   const nIdx = A.stationIndexByName();

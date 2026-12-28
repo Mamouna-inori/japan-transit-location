@@ -2329,13 +2329,27 @@ async function handleBus(request, env, url) {
     hachinohebus: ["https://city-hachinohe.bus-navigation.jp", "八戸市営バス"],
     aizubus: ["https://aizubus.bus-navigation.jp", "会津バス"],
     hakobus: ["https://hakobus.bus-navigation.jp", "函館バス"],
+    /* 2026-12-28追加収録（実測確認済み）。京成バスはNAVITIME系403から
+       WGP系公式バスナビへ移行しており、こちらで取得できる。 */
+    keiseibus: ["https://keiseibus.bus-navigation.jp", "京成バス"],
+    asahibus: ["https://asahibus.bus-navigation.jp", "朝日自動車"],
+    kyotobus: ["https://kyotobus.bus-navigation.jp", "京都バス"],
+    miyakou: ["https://miyakou.bus-navigation.jp", "宮城交通"],
+    ichibata: ["https://mi.bus-navigation.jp", "一畑バス・松江市営バス"],
+    tokushimabus: ["https://tokus-bus.bus-navigation.jp", "徳島バス"],
+    itamicitybus: ["https://itamicity-bus.bus-navigation.jp", "伊丹市営バス"],
+    ubebus: ["https://ube.bus-navigation.jp", "宇部市営バス"],
+    iyotetsubus: ["https://iyotetsu.bus-navigation.jp", "伊予鉄バス"],
   };
   const BUS_JOINT_COMPANIES = ["神奈川中央交通", "小田急バス", "相鉄バス",
     "関東バス", "川崎市バス", "臨港バス", "関東自動車", "東洋バス",
     "小湊バス", "江ノ電バス", "伊豆箱根バス", "仙台市バス", "山交バス",
     "八戸市営バス", "会津バス", "函館バス", "京王バス", "西東京バス",
-    "東急バス", "横浜市営バス", "都営バス"];
+    "東急バス", "横浜市営バス", "都営バス", "京成バス", "朝日自動車",
+    "京都バス", "宮城交通", "一畑バス", "松江市営バス", "徳島バス",
+    "伊丹市営バス", "宇部市営バス", "伊予鉄バス"];
   const busText = (html) => html
+    .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<script[\s\S]*?<\/script>/g, " ")
     .replace(/<style[\s\S]*?<\/style>/g, " ")
     .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")
@@ -2393,8 +2407,17 @@ async function handleBus(request, env, url) {
          所要時間・発車予測・到着予測の位置は会社ごとに違うため
          ブロック内から個別に拾う。 */
       const re = /(\S+)\s+(?:(\S+)\s+経由\s+)?(\S+)\s+行き/g;
-      const hits = [...text.matchAll(re)]
-        .filter((m) => /[0-9０-９]/.test(m[1]) && m[1].length <= 12);
+      /* 系統名に数字が無い会社（宮城交通「泉桜ヶ丘線」等）もあるため、
+         数字必須にはしない。代わりにブロック内に予定時刻・発車予測・
+         所要時間のいずれかがあるものだけを接近ブロックとみなす。 */
+      const allHits = [...text.matchAll(re)]
+        .filter((m) => m[1].length <= 16 && !/^(発|着|乗|降)$/.test(m[1]));
+      const hits = allHits.filter((m, i) => {
+        const seg = text.slice(m.index,
+          i + 1 < allHits.length ? allHits[i + 1].index : undefined);
+        return /[0-9０-９]/.test(m[1]) ||
+          /(予定時刻|計画時刻|発車予測|所要時間)/.test(seg);
+      });
       for (let i = 0; i < hits.length && buses.length < 20; i++) {
         const m = hits[i];
         const seg = text.slice(m.index,
@@ -2412,7 +2435,8 @@ async function handleBus(request, env, url) {
           c !== company && seg.includes(c));
         const mins = seg.match(/約\s*(\d+)\s*分で発車します/);
         buses.push({ company: joint || company, route: m[1],
-          via: (m[2] || "").replace(/経由$/, ""), dest: m[3],
+          via: (m[2] || "").replace(/経由$/, "").replace(/:/g, "・"),
+          dest: m[3],
           rideMinutes: ride ? +ride[1] : null,
           depTime: dep ? dep[1] : "", arrTime: arr ? arr[1] : "",
           minutes: mins ? +mins[1] : null,
@@ -2426,18 +2450,41 @@ async function handleBus(request, env, url) {
       return jsonResponse(request, { error: String(e.message || e) }, 502);
     }
   }
-  /* BusVision系（新京成・立川）: 検索は擬似JSON、接近はHTML。 */
+  /* BusVision系: 検索は擬似JSON（teeda.ajax）またはセッションフォーム、
+     接近はHTML。2026-12-28に三重交通・大阪シティバス・岡山3社・
+     茨城交通・南部バス・福島交通を追加収録（実測確認済み）。
+     [host, slug, customerCd, 会社名, 検索方式] */
   const BUS_VISION = {
-    shinkeiseibus: ["skbus", 1, "新京成バス"],
-    tachikawabus: ["tachikawabus", 14, "立川バス"],
+    shinkeiseibus: ["bus-vision.jp", "skbus", 1, "新京成バス", "ajax"],
+    tachikawabus: ["bus-vision.jp", "tachikawabus", 14, "立川バス", "ajax"],
+    sancobus: ["bus-vision.jp", "sanco", 9, "三重交通", "ajax"],
+    osakacitybus: ["oc.bus-vision.jp", "osakacitybus", 18,
+      "大阪シティバス", "ajax"],
+    okayamabus: ["loc.bus-vision.jp", "ryobi", 10000,
+      "両備バス・岡電バス・中鉄バス", "ajax"],
+    ibarakibus: ["mc.bus-vision.jp", "ibako", 52, "茨城交通", "form"],
+    nanbubus: ["mc.bus-vision.jp", "nanbubus", 53, "南部バス", "form"],
+    fukushimabus: ["mc.bus-vision.jp", "fukushima", 50, "福島交通", "form"],
+    nankaibus: ["loc.bus-vision.jp", "nankai", 20000, "南海バス", "ajax"],
+    wakayamabus: ["loc.bus-vision.jp", "wakayama", 60000,
+      "和歌山バス", "ajax"],
+    fukuyamabus: ["bus-vision.jp", "fukuyama", 7,
+      "中国バス・鞆鉄バス", "ajax"],
+    nagaokabus: ["bus-vision.jp", "nagaoka", 6, "越後交通", "ajax"],
+    kumamotobus: ["km.bus-vision.jp", "kumamoto", 17,
+      "産交バス・熊本都市バス・熊本バス・熊本電鉄バス", "ajax"],
+    iwatekenpokubus: ["mc.bus-vision.jp", "iwate-kenpokubus", 51,
+      "岩手県北バス", "form"],
   };
   if (wgp && BUS_VISION[wgp[1]]) {
-    const [slug, customerCd, company] = BUS_VISION[wgp[1]];
-    const base = "https://bus-vision.jp/" + slug + "/view/";
-    const searchStops = async (q) => {
+    const [bvHost, slug, customerCd, company, searchMode] =
+      BUS_VISION[wgp[1]];
+    const base = "https://" + bvHost + "/" + slug + "/view/";
+    const ua = { "User-Agent": "Mozilla/5.0" };
+    const searchStopsAjax = async (q) => {
       const upstream = await fetch(base + "teeda.ajax", {
         method: "POST",
-        headers: { "User-Agent": "Mozilla/5.0",
+        headers: { ...ua,
           "Content-Type": "application/x-www-form-urlencoded" },
         body: "component=searchStopPage&action=ajaxGetStopFrom&customerCd=" +
           customerCd + "&stopNmFrom=" + encodeURIComponent(q) +
@@ -2447,6 +2494,40 @@ async function handleBus(request, env, url) {
       return [...text.matchAll(/\{value:(\d+),label:"([^"]+)"\}/g)]
         .map((m) => ({ name: m[2], code: m[1] }));
     };
+    /* mc系はajax検索が無効なため、検索フォームをセッション付きで辿る。
+       候補リンクの stopCdFrom が停留所コード。 */
+    const searchStopsForm = async (q) => {
+      const first = await fetch(base + "searchStop.html", { headers: ua });
+      if (!first.ok) throw new Error("upstream " + first.status);
+      const cookie = (first.headers.get("set-cookie") || "").split(";")[0];
+      const page = await first.text();
+      const actionM = page.match(/<form[^>]*action="([^"]+)"/);
+      if (!actionM) throw new Error("form not found");
+      const fields = new URLSearchParams();
+      for (const im of page.matchAll(/<input[^>]*>/g)) {
+        const nm = im[0].match(/name="([^"]+)"/);
+        const vl = im[0].match(/value="([^"]*)"/);
+        if (nm) fields.set(nm[1],
+          (vl ? vl[1] : "").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+            .replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      }
+      fields.set("form:stopNmFrom", q);
+      fields.set("form:stopNmTo", "");
+      fields.set("form:doSearch", "検 索");
+      const action = new URL(actionM[1].replace(/&amp;/g, "&"), base);
+      const upstream = await fetch(action, {
+        method: "POST",
+        headers: { ...ua, Cookie: cookie,
+          "Content-Type": "application/x-www-form-urlencoded" },
+        body: fields.toString() });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const body = await upstream.text();
+      return [...body.matchAll(
+        /href="searchStop\.html\?stopCdFrom=(\d+)[^"]*"><div id="label"[^>]*>([^<]+)<\/div>/g)]
+        .map((m) => ({ name: m[2], code: m[1] }));
+    };
+    const searchStops = searchMode === "form"
+      ? searchStopsForm : searchStopsAjax;
     try {
       if (wgp[2] === "stops") {
         const q = (url.searchParams.get("q") || "").trim();
@@ -2472,23 +2553,76 @@ async function handleBus(request, env, url) {
       const upstream = await fetch(base +
         "approach.html?searchAD=-1&stopCdFrom=" + fromCd +
         "&stopCdTo=" + toCd,
-        { headers: { "User-Agent": "Mozilla/5.0" } });
+        { headers: ua });
       if (!upstream.ok)
         return jsonResponse(request,
           { error: "upstream " + upstream.status }, 502);
-      const text = busText(await upstream.text());
+      const html = await upstream.text();
       const buses = [];
-      const re = /(\d+:\d+)発\s*⇒\s*(\d+:\d+)着（(?:予測|予定)）\s*(\S+)\s+(\S+?)行き/g;
-      let m;
-      while ((m = re.exec(text)) && buses.length < 20) {
-        const seg = text.slice(m.index, m.index + 400);
-        const delay = seg.match(/約(\d+)分遅れ/);
-        const away = seg.match(/（\s*(\d+)個前\s*）/);
-        buses.push({ company, route: m[3], dest: m[4],
-          depTime: m[1], arrTime: m[2], minutes: null,
+      /* 新形式: approachDataブロック単位。passTimeInfo（発着時刻）、
+         guideNumber/routeNm（系統・経路）、destNm（行先）で拾う。 */
+      const blocks = html.split('class="approachData"').slice(1);
+      for (const block of blocks) {
+        if (buses.length >= 20) break;
+        const text = busText(block);
+        const pass = block.match(
+          /id="passTimeInfo"[^>]*>([^<]*)</);
+        const passText = pass ? pass[1] : "";
+        const depM = passText.match(/(\d+:\d+)発/);
+        const arrM = passText.match(/(\d+:\d+)着/);
+        const guide = block.match(/id="guideNumber">([^<]*)</);
+        const routeNm = block.match(/id="routeNm">([^<]*)</);
+        const destNm = block.match(/id="destNm">([^<]*)</);
+        let route = guide ? guide[1].trim() : "";
+        let dest = destNm
+          ? destNm[1].trim().replace(/(行き|行)$/, "") : "";
+        let via = "";
+        if (routeNm) {
+          /* 「50 茨大前→栄町・大工町・水戸駅北口・本町・大洗→アクアワールド」
+             先頭の系統番号と、→区切りの経路から経由・行先を取る。 */
+          let rn = routeNm[1].trim();
+          const rnM = rn.match(/^(\S+)\s+(.+)$/);
+          if (rnM && /[0-9０-９]/.test(rnM[1]) && rnM[2].includes("→")) {
+            if (!route) route = rnM[1];
+            rn = rnM[2];
+          }
+          const parts = rn.split("→").map((x) => x.trim()).filter(Boolean);
+          if (parts.length >= 2) {
+            if (!dest) dest = parts[parts.length - 1];
+            via = parts.slice(1, -1).join("・");
+          } else if (parts.length === 1) {
+            /* routeNmが系統名だけ（大阪シティバス「53号」等） */
+            if (!route && dest) route = parts[0];
+            else if (!dest) dest = parts[0];
+          }
+        }
+        if (!dest && !route) continue;
+        const delay = text.match(/約(\d+)分遅れ/);
+        const away = text.match(/（\s*(\d+)個前\s*）/) ||
+          text.match(/（\s*(\d+)つ前\s*）/);
+        const mins = text.match(/あと(\d+)分で到着予定/);
+        buses.push({ company, route, dest, via,
+          depTime: depM ? depM[1] : "", arrTime: arrM ? arrM[1] : "",
+          minutes: mins ? +mins[1] : null,
           stopsAway: away ? +away[1] : null,
           delay: delay ? +delay[1] : null,
-          note: m[1] + "発車予定" });
+          note: depM ? depM[1] + "発車予定" : "" });
+      }
+      if (!buses.length) {
+        /* 旧形式（新京成・立川等）: 「HH:MM発 ⇒ HH:MM着（予測） 系統 行先行き」 */
+        const text = busText(html);
+        const re = /(\d+:\d+)発\s*⇒\s*(\d+:\d+)着（(?:予測|予定)）\s*(\S+)\s+(\S+?)行き/g;
+        let m;
+        while ((m = re.exec(text)) && buses.length < 20) {
+          const seg = text.slice(m.index, m.index + 400);
+          const delay = seg.match(/約(\d+)分遅れ/);
+          const away = seg.match(/（\s*(\d+)個前\s*）/);
+          buses.push({ company, route: m[3], dest: m[4],
+            depTime: m[1], arrTime: m[2], minutes: null,
+            stopsAway: away ? +away[1] : null,
+            delay: delay ? +delay[1] : null,
+            note: m[1] + "発車予定" });
+        }
       }
       return jsonResponse(request, { buses, total: buses.length }, 200,
         { "Cache-Control": "public, max-age=30" });
@@ -2638,11 +2772,10 @@ async function handleBus(request, env, url) {
       return jsonResponse(request, { error: String(e.message || e) }, 502);
     }
   }
-  /* NAVITIME系（東武・京成・国際興業）:
+  /* NAVITIME系（東武・国際興業。京成はWGP系へ移行済み）:
      APK記載の transfer-cloud / transfer 経路をそのまま叩く。 */
   const BUS_NAVITIME = {
     tobubus: ["tobubus", "東武バス"],
-    keiseibus: ["keiseibus-group", "京成バス"],
     kokusaibus: ["5931bus", "国際興業バス"],
   };
   if (wgp && (BUS_NAVITIME[wgp[1]] || wgp[1] === "keiobus")) {

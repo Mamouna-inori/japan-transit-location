@@ -1022,3 +1022,6 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
   /* 左（走行位置）と右（発車案内）で会社・路線変更ボタンが重複するため右を隠す */
   #pane-depart .operator-bars{display:none}
 }
+
+/* 種別帯の縁取り（実車表示が白地に色縁取りの種別用。単色帯では同色で見えない） */
+.train-card .band{box-shadow:inset 0 0 0 2px var(--bd)}

@@ -99,7 +99,7 @@ main{flex:1;display:grid;grid-template-columns:1fr;min-height:0;position:relativ
 .updated{font-size:12px;color:var(--md-on-surface-variant);text-align:right;padding:6px 16px 0}
 /* 種別色 */
 .t1{--bg:#e7471e;--fg:#fff;--bd:#e7471e}.t2{--bg:#d82116;--fg:#fff;--bd:#d82116}
-.t3{--bg:#efa82c;--fg:#1c1500;--bd:#efa82c}.t5{--bg:#258f16;--fg:#fff;--bd:#258f16}
+.t3{--bg:#f39800;--fg:#fff;--bd:#f39800}.t5{--bg:#258f16;--fg:#fff;--bd:#258f16}
 .t7{--bg:#0b4f9f;--fg:#fff;--bd:#0b4f9f}
 .t8{--bg:var(--commuter-bg);--fg:#b80811;--bd:#b80811}
 .t9{--bg:var(--commuter-bg);--fg:#065000;--bd:#065000}
@@ -246,10 +246,10 @@ table.detail .suspend{color:var(--md-error);font-weight:700}
 .snackbar.show{opacity:1;transform:translateX(-50%)}
 @media(min-width:1024px){.snackbar{bottom:28px}}
 /* 京王種別色 */
-.k1{--bg:#da2d85;--fg:#fff;--bd:#da2d85}.k2{--bg:#19b88e;--fg:#fff;--bd:#19b88e}
-.k3{--bg:#3155a4;--fg:#fff;--bd:#3155a4}.k5{--bg:#d8c339;--fg:#26300a;--bd:#d8c339}
+.k1{--bg:#d82116;--fg:#fff;--bd:#d82116}.k2{--bg:#0ca73d;--fg:#fff;--bd:#0ca73d}
+.k3{--bg:#3155a4;--fg:#fff;--bd:#3155a4}.k5{--bg:#8fc31f;--fg:#fff;--bd:#8fc31f}
 .k6{--bg:#7f7f7f;--fg:#fff;--bd:#7f7f7f}.k9{--bg:#d81b74;--fg:#fff;--bd:#d81b74}
-.k10{--bg:#7d3c98;--fg:#fff;--bd:#7d3c98}.k11{--bg:#8fc31f;--fg:#16290a;--bd:#8fc31f}
+.k10{--bg:#7d3c98;--fg:#fff;--bd:#7d3c98}.k11{--bg:#222222;--fg:#fff;--bd:#8fc31f}
 .k99{--bg:#888;--fg:#fff;--bd:#888}
 .num-img{height:26px;width:auto;vertical-align:middle;flex:none}
 .operator-switch{display:flex;gap:8px;padding:12px 12px 0}

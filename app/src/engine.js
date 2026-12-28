@@ -826,14 +826,19 @@ function abbrDest(main){
   if(i<0)return destAbbrForBand(line);
   const ta=typeAbbrForBand(line.slice(0,i));
   return (ta||"－")+"・"+(destAbbrForBand(line.slice(i+1))||"－");}).join("\n");}
-function bandHtml(main,cars,numHtml,prefixHtml){
+function bandHtml(main,cars,numHtml,prefixHtml,style){
  const shown=abbrDest(main).split("\n").join("／");
  const longest=textWidthUnits(shown);
  const cls=longest>13?" xxlong":longest>11?" xlong":longest>9?" long":"";
  /* デザイン仕様: カード帯（四角側）は種別・行先・両数のみ。
     行先ナンバリング・ロゴはカードに入れない（詳細/発車案内側で表示）。 */
  /* 欠けている要素はダッシュ表示（固定サイズ維持） */
- return `<div class="band${cls}"><span class="band-main">${esc(shown||"－")}</span><span class="band-cars">${esc(cars||"－")}</span></div>`;}
+ /* 部分色分けのある種別は略称部分だけ色分けし、行先は帯の文字色のまま */
+ let mainHtml=esc(shown||"－");
+ if(style&&style.parts&&shown.includes("・")){
+  const i=shown.indexOf("・");
+  mainHtml=typeNameHtml(shown.slice(0,i),style)+esc(shown.slice(i));}
+ return `<div class="band${cls}"><span class="band-main">${mainHtml}</span><span class="band-cars">${esc(cars||"－")}</span></div>`;}
 /* Fライナー: 愛称であり種別ではない。区間ごとの種別で表示し、ロゴで愛称を示す。
    みなとみらい線・東横線内=特急、副都心線内=急行、東上線内・西武線内=快速急行。
    メトロはtrainFliner、東急はkind=F_LINERで明示される。東武・西武のデータに
@@ -1128,28 +1133,35 @@ function womenLinkHtml(ctx){
 /* 種別色。直通画面でも列車の所属会社単独表示と一致させるため、
    現在画面ではなく originOp（所属会社）と区間色で解決する。
    色系統は各社公式時刻表・公式路線図凡例・公式アプリ表示に合わせた
-   （2026-12-21調査）。公式hex値自体はほぼ全社未公表のため、hexは
-   公式表示色に寄せた近似であり公式値ではない。公式に種別色が無い
-   ものは null（路線色）または灰・黒の公式案内色を使う。 */
+   （2026-12-21調査）。2026-12-28に実車の行先表示（行先表示wiki・
+   日本の鉄道ラインカラー一覧の列車種別案内色等）へ寄せ、白地に色文字・
+   縁取り・部分色分けのある種別はその形で出す。公式hex値自体はほぼ
+   全社未公表のため、hexは表示色に寄せた近似であり公式値ではない。
+   公式に種別色が無いものは null（路線色）または灰・黒の公式案内色を使う。
+   値の形式: [背景, 文字, 縁取り?, 部分色分け?]
+   部分色分けは [[文字列, 色], ...] で、正式名の連結と一致する場合に
+   その区切りで色分けし、略称（各部分の先頭文字）でも同じ色を使う。 */
 const TYPE_STYLE_TABLE={
- odakyu:{"特急":["#e7471e","#fff"],"快速急行":["#efa82c","#1c1500"],"急行":["#d82116","#fff"],
+ odakyu:{"特急":["#e7471e","#fff"],"快速急行":["#f39800","#fff"],"急行":["#d82116","#fff"],
   "準急":["#258f16","#fff"],"各駅停車":["#0b4f9f","#fff"],"通勤急行":["#ffffff","#b80811"],
   "通勤準急":["#ffffff","#065000"]},
- keio:{"京王ライナー":["#d81b74","#fff"],"特急":["#da2d85","#fff"],"急行":["#19b88e","#fff"],
-  "区間急行":["#d8c339","#26300a"],"快速":["#3155a4","#fff"],"各駅停車":["#7f7f7f","#fff"],
-  "臨時":["#7d3c98","#fff"],"Mt.TAKAO":["#8fc31f","#16290a"]},
+ keio:{"京王ライナー":["#d81b74","#fff"],"特急":["#d82116","#fff"],"急行":["#0ca73d","#fff"],
+  "区間急行":["#8fc31f","#fff"],"快速":["#3155a4","#fff"],"各駅停車":["#7f7f7f","#fff"],
+  "臨時":["#7d3c98","#fff"],"Mt.TAKAO":["#222222","#fff"]},
  jr:{"特急":["#d7003a","#fff"],"新幹線":["#d7003a","#fff"],
   "中央特快":["#005bac","#fff"],"青梅特快":["#009944","#fff"],
-  "特別快速":["#29a7d8","#fff"],"ホリデー快速":["#29a7d8","#fff"],
-  "通勤特快":["#7b1fa2","#fff"],"区間快速":["#00a0a0","#fff"],
+  "特別快速":["#29a7d8","#fff"],"ホリデー快速":["#e75480","#fff"],
+  "通勤特快":["#e75480","#fff"],"区間快速":["#00a0a0","#fff"],
   "通勤快速":["#005a9c","#fff"],"快速":["#0072bc","#fff"],"急行":["#009944","#fff"],
   "臨時":["#7d3c98","#fff"],"回送":["#888888","#fff"],"試運転":["#888888","#fff"]},
  toei:{"エアポート快特":["#e67e00","#fff"],"快特":["#009944","#fff"],"特急":["#d7003a","#fff"],
-  "急行":["#1565c0","#fff"],"各駅停車":null,"普通":["#222222","#fff"]},
+  "アクセス特急":["#e67e00","#fff"],"快速特急":["#009944","#fff"],"通勤特急":["#29a7d8","#fff"],
+  "快速":["#e86a9a","#fff"],"急行":["#d82116","#fff"],"各駅停車":["#1565c0","#fff"],
+  "普通":["#222222","#fff"]},
  sotetsu:{"特急":["#f39800","#fff"],"通勤特急":["#f39800","#fff"],"快速":["#0072bc","#fff"],
   "通勤急行":["#d82116","#fff"],"急行":["#d82116","#fff"],"各駅停車":["#5a646c","#fff"]},
  seibu:{"S-TRAIN":["#7a5c00","#fff"],"拝島ライナー":["#7a5c00","#fff"],"特急":["#d7003a","#fff"],
-  "快速急行":["#7b1fa2","#fff"],"通勤急行":["#e8b400","#26300a"],"急行":["#e67e00","#fff"],
+  "快速急行":["#7b1fa2","#fff"],"通勤急行":["#f39800","#222222"],"急行":["#d82116","#fff"],
   "快速":["#29a7d8","#fff"],"通勤準急":["#1565c0","#fff"],"準急":["#258f16","#fff"],
   "各駅停車":["#595757","#fff"]},
  keisei:{"スカイライナー":["#12284b","#fff"],"モーニングライナー":["#8e7cc3","#fff"],
@@ -1162,29 +1174,37 @@ const TYPE_STYLE_TABLE={
   "普通":["#222222","#fff"],"各駅停車":["#222222","#fff"]},
  tx:{"通勤快速":["#e67e00","#fff"],"区間快速":["#1565c0","#fff"],
   "快速":["#d82116","#fff"],"普通":["#595757","#fff"],"団体":["#888888","#fff"]},
- yokohama:{"快速":["#d82116","#fff"],"急行":["#d82116","#fff"],"各駅停車":null,"普通":null},
- metro:{"Fライナー":["#7b1fa2","#fff"],"S-TRAIN":["#7a5c00","#fff"],"THライナー":["#7b1fa2","#fff"],
-  "特急":["#d7003a","#fff"],"快速急行":["#1565c0","#fff"],"通勤急行":["#e67e00","#fff"],
+ yokohama:{"快速":["#d82116","#fff"],"急行":["#d82116","#fff"],"各駅停車":["#1565c0","#fff"],"普通":["#1565c0","#fff"]},
+ metro:{"Fライナー":["#7b1fa2","#fff"],"S-TRAIN":["#7a5c00","#fff"],
+  "THライナー":["#ffffff","#222222","#d82116",[["TH","#222222"],["ライナー","#d82116"]]],
+  "特急":["#d7003a","#fff"],"快速急行":["#1565c0","#fff"],"通勤急行":["#f39800","#222222"],
   "通勤特急":["#e67e00","#fff"],"東葉快速":["#009bbf","#fff"],"急行":["#d82116","#fff"],
-  "快速":["#e67e00","#fff"],"通勤準急":["#1565c0","#fff"],"準急":["#258f16","#fff"],
-  "各駅停車":null,"臨時":["#7d3c98","#fff"]},
- tokyu:{"Fライナー":["#7b1fa2","#fff"],"S-TRAIN":["#7a5c00","#fff"],"特急":["#e67e00","#fff"],
-  "通勤特急":["#f39800","#fff"],"急行":["#d82116","#fff"],"準急":["#258f16","#fff"],
+  "快速":["#d82116","#fff"],"通勤快速":["#258f16","#fff"],"通勤準急":["#1565c0","#fff"],
+  "準急":["#258f16","#fff"],"各駅停車":["#1565c0","#fff"],"臨時":["#7d3c98","#fff"]},
+ tokyu:{"Fライナー":["#7b1fa2","#fff"],"S-TRAIN":["#7a5c00","#fff"],"特急":["#f39800","#fff","#ffffff"],
+  /* 東横・みなとみらい線通勤特急の実車表示: 白地にオレンジ縁取り、
+     「通勤」は赤、「特急」はオレンジ */
+  "通勤特急":["#ffffff","#e67e00","#f39800",[["通勤","#d82116"],["特急","#e67e00"]]],
+  "急行":["#d82116","#fff"],"準急":["#258f16","#fff"],
   "各駅停車":["#1565c0","#fff"]},
- tobu:{"特急":["#d7003a","#fff"],"川越特急":["#7b1fa2","#fff"],"快速急行":["#1565c0","#fff"],
-  "急行":["#d82116","#fff"],"区間急行":["#d82116","#fff"],"準急":["#258f16","#fff"],
-  "区間準急":["#258f16","#fff"],"普通":["#222222","#fff"],"各駅停車":["#222222","#fff"]},
- /* 他地域: 近鉄は公式種別画像の色、他は公式案内色に寄せた近似（README参照） */
- jrwest:{"関空特急":["#d7003a","#fff"],"特急":["#d7003a","#fff"],"急行":["#d7003a","#fff"],
-  "新快速":["#0072bc","#fff"],"直通快速":["#5b7a99","#fff"],
-  "関空・紀州路快速":["#e67e00","#fff"],"紀州路快速":["#e67e00","#fff"],
-  "大和路快速":["#009944","#fff"],"みやこ路快速":["#e67e00","#fff"],"丹波路快速":["#e67e00","#fff"],
-  "区間快速":["#009944","#fff"],"快速":["#e67e00","#fff"],"普通":["#222222","#fff"]},
+ tobu:{"特急":["#d7003a","#fff"],"川越特急":["#222222","#ffd900","#ffd900"],
+  "THライナー":["#ffffff","#222222","#d82116",[["TH","#222222"],["ライナー","#d82116"]]],
+  "快速急行":["#1565c0","#fff"],"急行":["#d82116","#fff"],
+  "区間急行":["#222222","#ff5252","#d82116"],"準急":["#258f16","#fff"],
+  "区間準急":["#8fc31f","#fff"],"普通":["#ffffff","#222222"],"各駅停車":["#ffffff","#222222"]},
+ /* 他地域: 実車表示に寄せた近似（README参照）。
+    JR西日本は白地に色文字が標準（関空特急はるかは紫文字） */
+ jrwest:{"関空特急":["#ffffff","#7b1fa2"],"特急":["#ffffff","#d7003a"],"急行":["#ffffff","#d7003a"],
+  "新快速":["#ffffff","#0072bc"],"関空快速":["#ffffff","#0072bc"],"直通快速":["#ffffff","#5b7a99"],
+  "関空・紀州路快速":["#ffffff","#e67e00"],"紀州路快速":["#ffffff","#e67e00"],
+  "大和路快速":["#ffffff","#009944"],"みやこ路快速":["#ffffff","#e67e00"],"丹波路快速":["#ffffff","#e67e00"],
+  "区間快速":["#ffffff","#009944"],"快速":["#ffffff","#e67e00"],"普通":["#ffffff","#222222"],
+  "シャトル":["#ffffff","#222222"]},
  jrcentral:{"特急":["#d7003a","#fff"],"ホームライナー":["#d7003a","#fff"],
   "のぞみ":["#d7003a","#fff"],"ひかり":["#e67e00","#fff"],"こだま":["#0072bc","#fff"],
   "みずほ":["#d7003a","#fff"],"さくら":["#e75480","#fff"],"つばめ":["#009944","#fff"],
-  "特別快速":["#f2c200","#222222"],"新快速":["#e67e00","#fff"],
-  "快速":["#0072bc","#fff"],"区間快速":["#009944","#fff"],"普通":["#222222","#fff"]},
+  "特別快速":["#f2c200","#222222"],"新快速":["#d7003a","#ffd900"],
+  "快速":["#ffffff","#0072bc"],"区間快速":["#009944","#fff"],"普通":["#222222","#fff"]},
  jrshikoku:{"特急":["#d7003a","#fff"],"快速":["#009944","#fff"],"普通":["#222222","#fff"]},
  osakametro:{"準急":["#009944","#fff"],"急行":null,
   "快速":null,"各駅停車":null,"普通":null},
@@ -1192,15 +1212,16 @@ const TYPE_STYLE_TABLE={
  keihan:{"快速特急":["#e75480","#fff"],"特急":["#d7003a","#fff"],"快速急行":["#7d3c98","#fff"],
   "通勤快急":["#7d3c98","#fff"],"急行":["#e67e00","#fff"],"区間急行":["#009944","#fff"],
   "準急":["#0072bc","#fff"],"普通":["#595757","#fff"]},
- kintetsu:{"特急":["#d7003a","#fff"],"快速急行":["#d7003a","#fff"],"区間快速急行":["#d7003a","#fff"],
-  "急行":["#e67e00","#fff"],"区間急行":["#e67e00","#fff"],"準急":["#009944","#fff"],
-  "区間準急":["#009944","#fff"],"普通":["#0072bc","#fff"],"貸切":["#222222","#fff"]},
+ kintetsu:{"特急":["#d7003a","#fff"],"快速急行":["#ffffff","#d7003a"],"区間快速急行":["#ffffff","#d7003a"],
+  "急行":["#ffffff","#e67e00"],"区間急行":["#ffffff","#d7003a"],"準急":["#ffffff","#009944"],
+  "区間準急":["#ffffff","#009944"],"普通":["#ffffff","#0072bc"],"貸切":["#222222","#fff"]},
  meitetsu:{"ミュースカイ":["#ffffff","#d7003a"],"快速特急":["#ffffff","#d7003a"],"特急":["#d7003a","#fff"],
-  "快速急行":["#ffffff","#1565c0"],"急行":["#1565c0","#fff"],"準急":["#009944","#fff"],
+  "快速急行":["#ffffff","#0099cc"],"急行":["#29abe2","#fff"],"準急":["#009944","#fff"],
   "普通":["#595757","#fff"]},
  jrhokkaido:{"北海道新幹線":["#00a650","#fff"],"特急":["#d7003a","#fff"],
-  "特別快速":["#d7003a","#fff"],"快速":["#e67e00","#fff"],"区間快速":["#009944","#fff"],
-  "ライナー":["#0a458e","#fff"],"普通":["#0072bc","#fff"]},
+  "特別快速":["#222222","#ff5252","#d7003a"],"快速":["#222222","#f39800","#e67e00"],
+  "区間快速":["#222222","#4caf50","#009944"],
+  "ライナー":["#0a458e","#fff"],"普通":["#222222","#fff"]},
  hankyu:{"快速特急":["#d7003a","#fff"],"特急":["#d7003a","#fff"],
   "通勤特急":["#d7003a","#fff"],"準特急":["#d7003a","#fff"],"急行":["#f2c200","#222222"],
   "通勤急行":["#f2c200","#222222"],"快速":["#29abe2","#fff"],
@@ -1208,7 +1229,7 @@ const TYPE_STYLE_TABLE={
  hanshin:{"直通特急":["#d7003a","#fff"],"特急":["#d7003a","#fff"],
   "S特急":["#d7003a","#fff"],"臨時特急":["#d7003a","#fff"],"準特急":["#d7003a","#fff"],
   "区間特急":["#d7003a","#fff"],"快速急行":["#29abe2","#fff"],
-  "急行":["#d7003a","#fff"],
+  "急行":["#ffffff","#d7003a"],
   "区間急行":["#e67e00","#fff"],"通勤急行":["#d7003a","#fff"],
   "臨時急行":["#d7003a","#fff"],"準急":["#009944","#fff"],
   "区間準急":["#009944","#fff"],
@@ -1290,13 +1311,29 @@ function typeStyleFor(op,type,lineColor){
   const keys=Object.keys(table).sort((a,b)=>b.length-a.length);
   const k=keys.find(x=>n.includes(x));
   hit=k?table[k]:undefined;}
- if(hit)return{bg:hit[0],fg:hit[1],bd:hit[0]==="#ffffff"?hit[1]:hit[0]};
+ if(hit)return{bg:hit[0],fg:hit[1],bd:hit[2]||(hit[0]==="#ffffff"?hit[1]:hit[0]),
+  parts:hit[3]||null};
  if(/回送|試運転|団体/.test(n))return{bg:"#888888",fg:"#fff",bd:"#888888"};
  if(/臨時/.test(n))return{bg:"#7d3c98",fg:"#fff",bd:"#7d3c98"};
  const bg=lineColor||"#5a646c";
  const fg=(bg==="#b0c144"||bg==="#d8c339"||bg==="#efa82c")?"#26300a":"#fff";
  return{bg,fg,bd:bg};}
 function typeStyleCss(style){return `--bg:${style.bg};--fg:${style.fg};--bd:${style.bd}`;}
+/* 種別名の部分色分け（例: 東急通勤特急は「通勤」赤・「特急」オレンジ）。
+   正式名は parts の区切りどおり、略称は各部分の先頭文字に同じ色を当てる。
+   どちらにも当てはまらない表記は単色のまま出す。 */
+function typeNameHtml(name,style){
+ const n=String(name||"");
+ const parts=style&&style.parts;
+ if(!parts||!parts.length)return esc(n);
+ if(parts.map(p=>p[0]).join("")===n)
+  return parts.map(p=>`<span style="color:${p[1]}">${esc(p[0])}</span>`).join("");
+ const chars=[...n];
+ if(chars.length===parts.length&&chars.every((c,i)=>parts[i][0].startsWith(c)))
+  return chars.map((c,i)=>`<span style="color:${parts[i][1]}">${esc(c)}</span>`).join("");
+ return esc(n);}
+function typeChipHtml(style,name,prefixHtml){
+ return `<span class="type-chip" style="${typeStyleCss(style)}">${prefixHtml||""}${typeNameHtml(name||"－",style)}</span>`;}
 /* 駅に停車する種別の色ドット（小田急の駅ラベル表示を他社にも）。
    保持停車パターン（公式停車駅案内が根拠）がある事業者・路線で、
    その駅に停車する種別を種別色で出す。パターンが無い路線は出さない
@@ -1309,8 +1346,8 @@ function typeDotsHtml(op,screen,stationName,lineColor){
   if(pat.stops.some(n=>genNormName(n)===genNormName(stationName)))
    types.push(pat.type);}
  if(!types.length)return"";
- return `<span class="dots">`+types.map(t=>
-  `<i style="--c:${typeStyleFor(op,t,lineColor).bg}" title="${esc(t)}"></i>`).join("")+"</span>";}
+ return `<span class="dots">`+types.map(t=>{const st=typeStyleFor(op,t,lineColor);
+  return `<i style="--c:${st.bg==="#ffffff"?st.bd:st.bg}" title="${esc(t)}"></i>`;}).join("")+"</span>";}
 function genTrainTypeStyle(op,t,line){
  const origin=trainOriginOp(t,op);
  /* 東急大井町線各停: 高津・二子新地に停まる青各停と、停まらない緑各停
@@ -4167,7 +4204,14 @@ function renderMore(keepScroll=true){
   関東バス、川崎市バス、臨港バス、相鉄バス、関東自動車、
   新京成バス、東洋バス、小湊バス、江ノ電バス、立川バス、伊豆箱根バス、
   仙台市バス、山交バス、八戸市営バス、会津バス、函館バス、東急バス、
-  横浜市営バス、西武バス、東武バス、京成バス、国際興業バスです。
+  横浜市営バス、西武バス、東武バス、京成バス、国際興業バス、
+  朝日自動車、京都バス、宮城交通、一畑バス・松江市営バス、徳島バス、
+  伊丹市営バス、宇部市営バス、伊予鉄バス、三重交通、大阪シティバス、
+  両備バス・岡電バス・中鉄バス、茨城交通、南部バス、福島交通、
+  南海バス、和歌山バス、中国バス・鞆鉄バス、越後交通、
+  産交バス・熊本都市バス・熊本バス・熊本電鉄バス、岩手県北バスです。
+  バス接近情報は各社の公式バスロケーション（公式バスナビ／
+  Bus-Vision等）を利用しています。
   函館市電の位置情報は
   公共交通オープンデータ協議会のGTFSリアルタイム（CC BY 4.0）、
   富山地方鉄道市内電車・万葉線の静的GTFSはCC0 1.0で公開されているデータを
@@ -4345,6 +4389,88 @@ const BUS_COMPANIES=[
  {id:"kokusaibus",name:"国際興業バス",short:"国際興業",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/kokusaibus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/kokusaibus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ /* 2026-12-28追加収録: WGP系公式バスナビ */
+ {id:"asahibus",name:"朝日自動車",short:"朝日",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/asahibus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/asahibus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"kyotobus",name:"京都バス",short:"京都",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/kyotobus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/kyotobus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"miyakou",name:"宮城交通",short:"宮城交通",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/miyakou/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/miyakou/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"ichibata",name:"一畑バス・松江市営バス",short:"一畑松江",color:"#f39800",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/ichibata/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/ichibata/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"tokushimabus",name:"徳島バス",short:"徳島",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/tokushimabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/tokushimabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"itamicitybus",name:"伊丹市営バス",short:"伊丹市営",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/itamicitybus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/itamicitybus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"ubebus",name:"宇部市営バス",short:"宇部市営",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/ubebus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/ubebus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ /* 2026-12-28追加収録: BusVision系 */
+ {id:"sancobus",name:"三重交通",short:"三重交通",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/sancobus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/sancobus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"osakacitybus",name:"大阪シティバス",short:"大阪市営",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/osakacitybus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/osakacitybus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"okayamabus",name:"両備バス・岡電バス・中鉄バス",short:"岡山3社",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/okayamabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/okayamabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"ibarakibus",name:"茨城交通",short:"茨城交通",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/ibarakibus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/ibarakibus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"nanbubus",name:"南部バス",short:"南部",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/nanbubus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/nanbubus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"fukushimabus",name:"福島交通",short:"福島交通",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/fukushimabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/fukushimabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"iyotetsubus",name:"伊予鉄バス",short:"伊予鉄",color:"#f39800",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/iyotetsubus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/iyotetsubus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"nankaibus",name:"南海バス",short:"南海",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/nankaibus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/nankaibus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"wakayamabus",name:"和歌山バス",short:"和歌山",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/wakayamabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/wakayamabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"fukuyamabus",name:"中国バス・鞆鉄バス",short:"中国鞆鉄",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/fukuyamabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/fukuyamabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"nagaokabus",name:"越後交通",short:"越後交通",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/nagaokabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/nagaokabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"kumamotobus",name:"産交バス・熊本都市バス・熊本バス・熊本電鉄バス",short:"熊本共同",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/kumamotobus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/kumamotobus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"iwatekenpokubus",name:"岩手県北バス",short:"岩手県北",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/iwatekenpokubus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/iwatekenpokubus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)}];
 /* 会社名はバッジ等では4文字までの短縮名で出す（正式名はtitle属性）。
    接近情報の会社名文字列（共同運行便など）も名前照合で短縮する。 */
@@ -4357,7 +4483,9 @@ function busCompanyShort(idOrName){
   c.name.split("・").includes(name));
  if(byName)return byName.short||byName.name;
  const alias={"西東京バス":"西東京","京成トランジットバス":"京成Ｔ",
-  "神奈川中央交通":"神奈中","国際興業":"国際興業"};
+  "神奈川中央交通":"神奈中","国際興業":"国際興業",
+  "一畑バス":"一畑","松江市営バス":"松江市営",
+  "両備バス":"両備","岡電バス":"岡電","中鉄バス":"中鉄"};
  if(alias[name])return alias[name];
  const stripped=name.replace(/^(株式会社|有限会社)/,"")
   .replace(/(バス|交通|自動車)$/,"");
@@ -4385,6 +4513,35 @@ async function busSearchStops(companyId,q){
   ?{company:companyId,stop:s,code:s}
   :{company:companyId,stop:s.name,code:s.code})
   .filter(h=>busStopMatches(q,h.stop));}
+/* 収録会社が増えたため、全社一斉取得は同時実行数を制限する。
+   ブラウザの同一ホスト接続数でキュー待ちし、タイムアウトで
+   失敗扱いになるのを防ぐ。 */
+async function busPool(items,limit,fn){
+ const out=new Array(items.length);let next=0;
+ await Promise.all(Array.from({length:Math.min(limit,items.length)},
+  async()=>{while(next<items.length){const i=next++;out[i]=await fn(items[i]);}}));
+ return out;}
+/* 接近情報は乗車バス停を持つ会社だけに問い合わせる（共同運行・
+   同区間他社の同時表示は維持しつつ、無関係な全社取得を避ける）。
+   候補会社はバス停検索結果の完全一致から決め、お気に入り等の
+   直接表示では一度だけ全社検索してキャッシュする。 */
+const busCandidateCache={};
+async function busCandidateCompanies(stop,selectedId){
+ if(busCandidateCache[stop])return busCandidateCache[stop];
+ let ids=[];
+ if(busStopHits&&busStopHits.some(h=>h.stop===stop)){
+  ids=[...new Set(busStopHits.filter(h=>h.stop===stop)
+   .map(h=>h.company))];
+ }else{
+  const perCompany=await busPool(
+   BUS_COMPANIES.filter(c=>c.needsTo),8,async c=>{
+    try{const hits=await busSearchStops(c.id,stop);
+     return hits.some(h=>h.stop===stop)?c.id:null;}
+    catch(e){return null;}});
+  ids=perCompany.filter(Boolean);}
+ if(selectedId&&!ids.includes(selectedId))ids.push(selectedId);
+ busCandidateCache[stop]=ids;
+ return ids;}
 async function busSearch(q){return withBusy("バス停を検索しています…",()=>busSearchInner(q));}
 async function busSearchInner(q){
  const startedAt=Date.now();
@@ -4393,9 +4550,9 @@ async function busSearchInner(q){
  renderBus(true);
  try{
   let failCount=0;
-  const perCompany=await Promise.all(BUS_COMPANIES.map(async c=>{
+  const perCompany=await busPool(BUS_COMPANIES,8,async c=>{
    try{return await busSearchStops(c.id,q);}
-   catch(e){failCount++;return[];/* 1社の失敗で全体を落とさない */}}));
+   catch(e){failCount++;return[];/* 1社の失敗で全体を落とさない */}});
   if(failCount>=BUS_COMPANIES.length)throw new Error("all companies failed");
   const hits=perCompany.flat();
   /* 表示は上位10件に絞るため、完全一致→前方一致→後方一致の順に並べる */
@@ -4427,13 +4584,15 @@ async function busOpenStop(company,stop,code,toStop,toCode,opts){
    /* 別会社・別系統でも同じ区間を行くバスをまとめて表示する。
       乗車・降車バス停名で全社を横断検索して接近順にマージする。 */
    busFailedCompanies=[];
-   const perCompany=await Promise.all(
-    BUS_COMPANIES.filter(x=>x.needsTo).map(async cc=>{
+   const candidateIds=await busCandidateCompanies(stop,company);
+   const candidates=BUS_COMPANIES.filter(
+    x=>x.needsTo&&candidateIds.includes(x.id));
+   const perCompany=await busPool(candidates,8,async cc=>{
      try{
       const d=await genFetchJson(cc.approachUrl(stop,busToStop));
       return (d.buses||[]).map(b=>({...b,companyId:cc.id}));
      }catch(e){busFailedCompanies.push(cc.short||cc.name);
-      return[];/* 1社の失敗で全体を落とさない。ただし無言で欠けさせず注記する */}}));
+      return[];/* 1社の失敗で全体を落とさない。ただし無言で欠けさせず注記する */}});
    const all=perCompany.flat();
    const seen=new Set();
    busApproach=all.filter(b=>{
@@ -4802,7 +4961,8 @@ function toeiDepartCards(){
  return list.map(({t,idx},i)=>{
   const dist=Math.round(Math.abs(idx-stIdx));
   return departRowHtml({
-   key:"t_"+t.no,badgeCls:"",badgeStyle:`--bg:${t.type.includes("急行")?"#c0392b":TOEI_COLOR};--fg:${t.type.includes("急行")?"#fff":"#26300a"};--bd:${TOEI_DARK}`,
+   key:"t_"+t.no,badgeCls:"",badgeStyle:typeStyleCss(typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR)),
+   typeHtml:typeNameHtml(t.type,typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR)),
    typeName:t.type,dest:t.dest,destNumHtml:destNumToei(t.dest,3),order:`${i+1}番目の列車`,
    timeHtml:dist===0?`停車中<span class="suffix"> 現在</span>`:`${dist}<span class="suffix"> 駅先</span>`,
    subHtml:`<span class="train-no">列車番号 ${esc(t.no)}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
@@ -4958,22 +5118,20 @@ function renderKeioLocation(keepScroll=true){
    .forEach(x=>{const k=x.idx+"_"+x.t.up;(tg[k]=tg[k]||[]).push(x);});
   toeiCards=Object.values(tg).map(g=>{
    const{t,idx}=g[0];const y=LOC_PAD+idx*ROW_H+ROW_H/2;
-   const isExp=t.type.includes("急行");
-   const bg=isExp?"#c0392b":TOEI_COLOR,fg=isExp?"#fff":"#26300a";
-   const band=bandHtml(`${t.type}・${formalDest(t.dest)}`,"",destNumToei(t.dest,3));
+   const style=typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR);
+   const band=bandHtml(`${t.type}・${formalDest(t.dest)}`,"",destNumToei(t.dest,3),"",style);
    const delay=t.delay?`<span class="delay-bubble">+${t.delay}分</span>`:"";
    const layers=g.slice(1,3).map((x,i)=>
     `<span class="stack-wrap" style="transform:translate(${(i+1)*7}px,${(i+1)*8}px);z-index:${-1-i}"><span class="stack-layer"></span></span>`).join("");
    const count="";/* 同一区間複数本は重ね輪郭のみで本数表示なし（デザイン仕様） */
    let attr=`data-toei-train="${esc(t.no)}"`;
    if(g.length>1){const key="toei_"+idx+"_"+t.up;
-    stackGroups[key]=g.map(x=>{const e=x.t.type.includes("急行");
-     const b=e?"#c0392b":TOEI_COLOR,f=e?"#fff":"#26300a";
-     return{operator:"toei",code:x.t.no,cls:"",style:`--bg:${b};--fg:${f};--bd:${TOEI_DARK}`,
+    stackGroups[key]=g.map(x=>{const xs=typeStyleFor("toei",displayTypeName(x.t.type),TOEI_COLOR);
+     return{operator:"toei",code:x.t.no,cls:"",style:typeStyleCss(xs),typeHtml:typeNameHtml(x.t.type,xs),
       type:x.t.type,dest:formalDest(x.t.dest),numHtml:destNumToei(x.t.dest,3),sub:x.t.no,delay:x.t.delay||0};});
     attr=`data-stack="${key}"`;}
    return `<button class="train-card ${t.up?"up":"down"}" ${attr}
-    style="--bg:${bg};--fg:${fg};--bd:${TOEI_DARK};top:${y}px;z-index:3">
+    style="${typeStyleCss(style)};top:${y}px;z-index:3">
     ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,`<div class="sub">${trainIconSvg()}${cardPeopleHtml(0)}${womenBadgeHtml({op:"toei",lineName:typeof l!=="undefined"&&l?l.name:"都営新宿線",type:t.type,dest:t.dest})}</div>`)}
    </button>`;}).join("");}
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${keioBanner()}
@@ -5089,7 +5247,7 @@ function showToeiTrainSheet(t){
    <span>${current?`<span class="tag next-tag">現在位置付近</span>`:""}</span></div>`;}).join("");
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:"都営新宿線",lineColor:TOEI_DARK,
-   typeHtml:`<span class="type-chip" style="--bg:${t.type.includes("急行")?"#c0392b":TOEI_COLOR};--fg:${t.type.includes("急行")?"#fff":"#26300a"};--bd:${TOEI_DARK}">${esc(displayTypeName(t.type))}</span>`,
+   typeHtml:typeChipHtml(typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR),displayTypeName(t.type)),
    no:t.no,from:t.from||"",destNumHtml:destNumToei(t.dest,3),dest:t.dest,delay:t.delay||0,
    womenHtml:womenLinkHtml({op:"toei",lineName:"都営新宿線",type:t.type,dest:t.dest}),
    metaHtml:""})}
@@ -5235,28 +5393,53 @@ function jrDirLabel(dir){
  if(selJ.screen==="68")return dir==="down"?"内回り":"外回り";
  const scr=jrScreen();if(!scr)return dir==="down"?"下り":"上り";
  return (dir==="down"?scr.footer:scr.header)||(dir==="down"?"下り方面":"上り方面");}
-function jrTypeColor(typeName,lineColor,train){
+/* JR東日本の種別表示は系統ごとに色が違う（実車フルカラーLED基準）。
+   快速: 中央・東海道=橙、京浜東北・横浜・南武=桃、埼京=青、
+   総武快速=赤、京葉=緑、常磐=エメラルド。各停: 中央・南武=黄地黒文字、
+   京浜東北=水色、横浜=黄緑、埼京・総武=緑、京葉=青、常磐=エメラルド。
+   相鉄直通列車は無地（黒地）に緑文字。 */
+function jrTypeStyle(typeName,lineColor,train,screenName){
  const n=typeName||"";
- /* 中央線種別色（公式色系統の近似hex）。
-    快速・各停（三鷹以西）オレンジ／中央特快 青／青梅特快 緑／
-    特別快速・ホリデー快速 水色／特急 赤／通勤特快 紫／
-    通勤快速 暗めの桃色。中央・総武各停（JB黄）は現状維持。 */
- if(/中央特快/.test(n))return"#005bac";
- if(/青梅特快/.test(n))return"#009944";
- if(/特別快速|ホリデー快速/.test(n))return"#29a7d8";
- if(/通勤特快/.test(n))return"#7b1fa2";
- const isChuo=/中央線|青梅線|五日市線/.test(String(train?.lineName||""))
+ const scr=String(screenName||train?.lineName||"");
+ const S=(bg,fg,bd)=>({bg,fg:fg||"#fff",bd:bd||bg});
+ if(train&&train.sotetsu&&/特急|各駅停車|各停|普通/.test(n))
+  return S("#222222","#4caf50","#009944");
+ if(/中央特快/.test(n))return S("#005bac");
+ if(/青梅特快/.test(n))return S("#009944");
+ if(/ホリデー快速/.test(n))return S("#e75480");
+ if(/通勤特快/.test(n))return S("#e75480");
+ if(/特別快速/.test(n))return S(/常磐/.test(scr)?"#d82116":"#29a7d8");
+ if(/特急|新幹線/.test(n))return S("#d7003a");
+ if(/区間快速/.test(n))return S("#00a0a0");
+ const isChuo=/中央|青梅|五日市/.test(scr)
   ||String(lineColor||"").replace("#","").toLowerCase()==="ff5611";
- if(isChuo&&/通勤快速/.test(n))return"#c2185b";
- if(isChuo&&/快速|各駅停車|各停|普通/.test(n))return"#ff5611";
- if(/特急|新幹線/.test(n))return"#d7003a";
- if(/区間快速/.test(n))return"#00a0a0";
- if(/通勤快速/.test(n))return"#7d3c98";
- if(/快速/.test(n))return"#0072bc";
- if(/急行/.test(n))return"#d7003a";
- if(/臨時/.test(n))return"#7d3c98";
- if(/回送|試運転/.test(n))return"#888888";
- return lineColor||"#5a646c";}
+ if(/通勤快速/.test(n)){
+  if(/埼京|川越/.test(scr))return S("#e75480");
+  if(isChuo)return S("#c2185b");
+  return S("#7d3c98");}
+ if(/快速/.test(n)){
+  if(/京浜東北|根岸|横浜線|南武/.test(scr))return S("#e75480");
+  if(/埼京|川越/.test(scr))return S("#1565c0");
+  if(/総武|横須賀/.test(scr))return S("#d82116");
+  if(/京葉/.test(scr))return S("#009944");
+  if(/常磐/.test(scr))return S("#00a651");
+  if(isChuo||/東海道|宇都宮|高崎|上野東京|湘南新宿/.test(scr))return S("#f15a22");
+  return S("#0072bc");}
+ if(/急行/.test(n))return S("#d7003a");
+ if(/臨時/.test(n))return S("#7d3c98");
+ if(/回送|試運転/.test(n))return S("#888888");
+ if(/各駅停車|各停|普通/.test(n)){
+  if(isChuo||/南武/.test(scr))return S("#fdbc00","#222222");
+  if(/京浜東北|根岸/.test(scr))return S("#00b2e5");
+  if(/横浜線/.test(scr))return S("#9acd32","#26300a");
+  if(/埼京|川越|総武|横須賀/.test(scr))return S("#009944");
+  if(/京葉/.test(scr))return S("#1565c0");
+  if(/常磐/.test(scr))return S("#00a651");
+  if(/東海道|宇都宮|高崎|上野東京|湘南新宿/.test(scr))return S("#009944");}
+ const bg=lineColor||"#5a646c";
+ return S(bg,(bg==="#b0c144"||bg==="#d8c339"||bg==="#efa82c")?"#26300a":"#fff");}
+function jrTypeColor(typeName,lineColor,train,screenName){
+ return jrTypeStyle(typeName,lineColor,train,screenName).bg;}
 function jrTileIdx(scr,tileId,screenCode){
  const sts=scr.stations,tid=+tileId;
  if((screenCode||selJ.screen)==="68"&&tid===1)return sts.length-0.5; // 新大久保〜新宿間（環状の継ぎ目）
@@ -5666,9 +5849,9 @@ function renderJrDepart(keepScroll=true){
    return{t,d};}).sort((a,b)=>a.d-b.d).slice(0,10);
   listHtml=`<p class="empty">山手線は列車位置データに時刻表が含まれないため、<br>発車時刻は表示できません。接近順のみ表示します。</p>
    <div class="depart-list">${approaching.map(({t,d},i)=>{
-    const color=jrTypeColor(t.typeFull,t.lineColor,t);
+    const style=jrTypeStyle(t.typeFull,t.lineColor,t,scr.name);
     return departRowHtml({key:"j_"+selJ.screen+"_"+t.trainNo,
-     badgeStyle:`--bg:${color};--fg:#fff;--bd:${color}`,
+     badgeStyle:typeStyleCss(style),typeHtml:typeNameHtml(t.typeAbbr||t.typeFull,style),
      typeName:t.typeAbbr,dest:t.dest,destNumHtml:destNumJr(t.dest,scr,t.lineColor,t),destSuffix:false,
      order:`${i+1}番目に接近`,
      timeHtml:d<1?"まもなく":`あと${Math.round(d)}駅`,timeStyle:"font-size:22px",
@@ -5702,10 +5885,10 @@ function renderJrDepart(keepScroll=true){
     scr.stations.map(x=>x[1]),jrStationIdx(),selJ.dir==="up"?-1:1)
    :[];
   listHtml=list.length?`<div class="depart-list">${list.map(({t,e,plan,prospect},i)=>{
-   const color=jrTypeColor(t.typeFull,t.lineColor,t);
+   const style=jrTypeStyle(t.typeFull,t.lineColor,t,scr.name);
    const late=plan!=null&&prospect!=null&&prospect>plan;
    return departRowHtml({key:"j_"+selJ.screen+"_"+t.trainNo,
-    badgeStyle:`--bg:${color};--fg:#fff;--bd:${color}`,
+    badgeStyle:typeStyleCss(style),typeHtml:typeNameHtml(t.typeAbbr||t.typeFull,style),
     typeName:t.typeAbbr||t.typeFull,
     dest:t.dest,destNumHtml:t.sotetsu?destNumSotetsu(t.dest,t):destNumJr(t.dest,scr,t.lineColor,t),order:`${i+1}番目の列車`,
     timeHtml:`${esc(e.prospectArrival||e.planArrival||"-")}<span class="suffix"> 頃発</span>`,
@@ -5846,25 +6029,24 @@ function renderJrLocation(keepScroll=true){
  const cards=cardCopies.map(copy=>front.map(t=>{
   const y=LOC_PAD+(t.idx+(copy+ (loop?1:0))* (loop?nSt:0))*ROW_H+ROW_H/2;
   const group=posGroups[t.tileId+"_"+t.up+"_"+t.lane];
-  const color=jrTypeColor(t.typeFull,t.lineColor,t);
+  const style=jrTypeStyle(t.typeFull,t.lineColor,t,scr.name);
   const cars=t.cars?`${t.cars}両`:"";
   const dest=t.destAbbr&&t.dest.length>5?t.destAbbr:t.dest;
-  const band=bandHtml(`${t.typeAbbr||t.typeFull||""}・${dest}`,cars,t.sotetsu?destNumSotetsu(dest,t):destNumJr(dest,scr,t.lineColor,t));
+  const band=bandHtml(`${t.typeAbbr||t.typeFull||""}・${dest}`,cars,t.sotetsu?destNumSotetsu(dest,t):destNumJr(dest,scr,t.lineColor,t),"",style);
   const delay=t.delay?`<span class="delay-bubble">+${t.delay}分</span>`:"";
   const sub=`<div class="sub">${trainIconSvg()}${cardPeopleHtml(t.congClass==null?0:Math.min(5,t.congClass+1))}${womenBadgeHtml({op:t.sotetsu?"sotetsu":"jr",lineName:scr.name,type:t.typeFull,dest:t.dest,cars:t.cars})}</div>`;
-  const layers=group.slice(1,3).map((g,i)=>{
-   const gc=jrTypeColor(g.typeFull,g.lineColor,g);
-   return `<span class="stack-wrap" style="transform:translate(${(i+1)*7}px,${(i+1)*8}px);z-index:${-1-i}"><span class="stack-layer"></span></span>`;}).join("");
+  const layers=group.slice(1,3).map((g,i)=>
+   `<span class="stack-wrap" style="transform:translate(${(i+1)*7}px,${(i+1)*8}px);z-index:${-1-i}"><span class="stack-layer"></span></span>`).join("");
   const count="";/* 同一区間複数本は重ね輪郭のみで本数表示なし（デザイン仕様） */
   let attr=`data-jr-train="${esc(t.trainNo)}"`;
   if(group.length>1){
    const key="j_"+t.tileId+"_"+t.up+"_"+t.lane;
-   stackGroups[key]=group.map(g=>{const gc=jrTypeColor(g.typeFull,g.lineColor,g);return{operator:"jr",code:g.trainNo,cls:"",
-    style:`--bg:${gc};--fg:#fff;--bd:${gc}`,
+   stackGroups[key]=group.map(g=>{const gs=jrTypeStyle(g.typeFull,g.lineColor,g,scr.name);return{operator:"jr",code:g.trainNo,cls:"",
+    style:typeStyleCss(gs),typeHtml:typeNameHtml(g.typeFull,gs),
     type:g.typeFull,dest:formalDest(g.dest),numHtml:g.sotetsu?destNumSotetsu(g.dest,g):destNumJr(g.dest,scr,g.lineColor,g),sub:`${jrNicknameLabel(g)?jrNicknameLabel(g)+" ":""}${g.cars?g.cars+"両 ":""}${g.trainNo}`,delay:g.delay||0};});
    attr=`data-stack="${key}"`;}
   return `<button class="train-card ${t.up?"up":"down"}" ${attr}${loop&&copy!==0?' aria-hidden="true" tabindex="-1"':""}
-   style="--bg:${color};--fg:#fff;--bd:${color};top:${y}px;z-index:3;${jrLaneOffset(scr,t)?`margin-${t.up?"right":"left"}:${t.up?-jrLaneOffset(scr,t):jrLaneOffset(scr,t)}px;`:""}">
+   style="${typeStyleCss(style)};top:${y}px;z-index:3;${jrLaneOffset(scr,t)?`margin-${t.up?"right":"left"}:${t.up?-jrLaneOffset(scr,t):jrLaneOffset(scr,t)}px;`:""}">
    ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,sub)}
   </button>`;}).join("")).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${jrBanner()}
@@ -6007,7 +6189,7 @@ function renderJrStations(keepScroll=true){
  paneScrollRestore(pane,_scroll);}
 function showJrTrainSheet(t){
  const scr=jrScreen();
- const color=jrTypeColor(t.typeFull,t.lineColor,t);
+ const style=jrTypeStyle(t.typeFull,t.lineColor,t,scr.name);
  let bodyHtml;
  if(t.carsInfo&&t.carsInfo.length){
   // 山手線: 号車別混雑・温度・設備
@@ -6060,7 +6242,7 @@ function showJrTrainSheet(t){
    {runningBeforeNext:!t.preDepart});}}
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:t.lineName||scr?.name||"JR線",lineColor:t.lineColor,
-   typeHtml:`<span class="type-chip" style="--bg:${color};--fg:#fff;--bd:${color}">${esc(t.typeFull)}</span>`,
+   typeHtml:typeChipHtml(style,t.typeFull),
    trainName:jrNicknameLabel(t)||"",no:t.trainNo,cars:t.cars||"",
    destNumHtml:t.sotetsu?destNumSotetsu(t.dest,t):destNumJr(t.dest,scr,t.lineColor,t),
    dest:t.dest,destSuffix:!/方面$/.test(t.dest),delay:t.delay||0,
@@ -6100,10 +6282,15 @@ function bindToeiCommon(pane){
  bindOperatorSwitch(pane);
  const bb=pane.querySelector("#toeiBannerBtn");
  if(bb)bb.onclick=()=>window.open("https://www.kotsu.metro.tokyo.jp/subway/schedule/","_blank","noopener");}
-function toeiTypeStyle(t){const l=toeiLineDef();
- const bg=t.type.includes("急行")?"#c0392b":l.color;
- const fg=l.id===3&&!t.type.includes("急行")?"#26300a":"#fff";
- return `--bg:${bg};--fg:${fg};--bd:${bg}`;}
+/* 都営: 実車表示（新宿線急行=赤地白文字、各停=青地白文字、浅草線系統は
+   5社共通の色地白文字、普通=黒地白文字） */
+function toeiTypeStyleObj(t){
+ const type=displayTypeName(t.type||"");
+ const hit=TYPE_STYLE_TABLE.toei[type];
+ if(hit)return typeStyleFor("toei",type);
+ if(/急行/.test(type))return typeStyleFor("toei","急行");
+ return{bg:toeiLineDef().color,fg:"#fff",bd:toeiLineDef().color};}
+function toeiTypeStyle(t){return typeStyleCss(toeiTypeStyleObj(t));}
 const toeiSupplementCache=new Map();
 function renderToeiDepart(keepScroll=true){
  const pane=$("pane-depart"),scroll=pane.scrollTop;keepPaneHeight(pane);
@@ -6154,6 +6341,7 @@ function renderToeiDepart(keepScroll=true){
  const cards=list.map((t,i)=>{
   const dist=Math.round(Math.abs(t.idx-stIdx));
   return departRowHtml({key:"to_"+t.no,badgeCls:"",badgeStyle:toeiTypeStyle(t),
+   typeHtml:typeNameHtml(t.type,toeiTypeStyleObj(t)),
    typeName:t.type,dest:t.dest,destNumHtml:destNumToei(t.dest,l.id),order:`${i+1}番目の列車`,
    timeHtml:t.depTime?`${esc(t.depTime)}<span class="suffix"> 発</span>`:dist===0?`停車中<span class="suffix"> 現在</span>`:`${dist}<span class="suffix"> 駅先</span>`,
    subHtml:`<span class="train-no">列車番号 ${esc(t.no)}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
@@ -6335,7 +6523,7 @@ async function showToeiOpSheet(t){
   notice="停車駅・時刻情報は取得できません。";}
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:"都営"+l.name,lineColor:l.color,
-   typeHtml:`<span class="type-chip" style="${toeiTypeStyle(t)}">${esc(displayTypeName(t.type))}</span>`,
+   typeHtml:typeChipHtml(toeiTypeStyleObj(t),displayTypeName(t.type)),
    no:t.no,from:t.from||"",destNumHtml:destNumToei(t.dest,l.id),dest:t.dest,delay:t.delay||0,
    womenHtml:womenLinkHtml({op:"toei",lineName:l.name,type:t.type,dest:t.dest}),
    metaHtml:""})}
@@ -6479,9 +6667,21 @@ function bindSotetsuCommon(pane){
  bindOperatorSwitch(pane);
  const bb=pane.querySelector("#sotetsuBannerBtn");
  if(bb)bb.onclick=()=>window.open("https://www.sotetsu.co.jp/train/status/","_blank","noopener");}
-function sotetsuTypeColor(t){
- return t.typeFull.includes("特急")?"#f39800":t.typeFull==="快速"?"#0072bc":
-  t.typeFull.includes("急行")?"#d82116":"#5a646c";}
+/* 相鉄: 線内完結は色地白文字（特急橙・快速青・急行/通勤急行赤・各停灰）、
+   他社直通（特急・通勤特急・各停）は無地（黒地）に方面色文字
+   （東横方面=ピンク、目黒方面=水色、JR方面=緑）。東急車は東急の種別色。 */
+function sotetsuTypeStyle(t){
+ const type=t.typeFull||t.type||"";
+ if(t.tokyu)return typeStyleFor("tokyu",type);
+ if(/特急|各駅停車|各停/.test(type)){
+  const dest=formalDest(t.dest||"");
+  const fg=/^(渋谷|池袋|和光市|川越市|森林公園|小竹向原|志木|朝霞台|新木場|豊洲|住吉|押上|北千住|綾瀬|日吉|武蔵小杉|多摩川|自由が丘|中目黒|元町・中華街|横浜)$/.test(dest)?"#ff4da6"
+   :/^(目黒|浦和美園|西高島平|白金高輪|白金台|飯田橋|巣鴨|赤羽岩淵|鳩ヶ谷|東川口)$/.test(dest)?"#29b6f6"
+   :/^(新宿|大宮|宇都宮|高崎|籠原|古河|小金井|国分寺|大崎|恵比寿|品川)$/.test(dest)?"#4caf50":null;
+  /* 横浜行きは線内完結（色地）として扱う */
+  if(fg&&dest!=="横浜")return{bg:"#222222",fg,bd:fg};}
+ return typeStyleFor("sotetsu",type,"#5a646c");}
+function sotetsuTypeColor(t){return sotetsuTypeStyle(t).bg;}
 async function renderSotetsuDepart(keepScroll=true){
  const pane=$("pane-depart"),scroll=pane.scrollTop;keepPaneHeight(pane);
  const l=sotetsuLineDef();
@@ -6536,8 +6736,9 @@ async function renderSotetsuDepart(keepScroll=true){
  list.sort((a,b)=>(a.sortKey??9999)-(b.sortKey??9999));
  const cards=list.map(({t,e},i)=>{
   const late=e.planArrival&&e.prospectArrival&&jrTimeMin(e.prospectArrival)>jrTimeMin(e.planArrival);
-  const color=sotetsuTypeColor(t);
-  return departRowHtml({key:"so_"+t.trainNo,badgeCls:"",badgeStyle:`--bg:${color};--fg:#fff;--bd:${color}`,
+  const style=sotetsuTypeStyle(t);
+  return departRowHtml({key:"so_"+t.trainNo,badgeCls:"",badgeStyle:typeStyleCss(style),
+   typeHtml:typeNameHtml(t.typeFull,style),
    typeName:t.typeFull,dest:t.dest,destNumHtml:destNumSotetsu(t.dest,t),order:`${i+1}番目の列車`,
    timeHtml:`${late?`<s>${esc(e.planArrival)}</s> `:""}${esc(e.prospectArrival||e.planArrival||"")}<span class="suffix"> 頃発</span>`,
    subHtml:`<span class="train-no">列車番号 ${esc(genNoDisp(t.tokyu?"tokyu":"sotetsu",t.trainNo))}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
@@ -6631,22 +6832,22 @@ function renderSotetsuLocation(keepScroll=true){
  const groups={};
  sotetsuTrainsOnLine(l).forEach(t=>{const k=t.idx+"_"+t.up;(groups[k]=groups[k]||[]).push(t);});
  const cards=Object.values(groups).map(g=>{
-  const t=g[0],y=LOC_PAD+t.idx*ROW_H+ROW_H/2,color=sotetsuTypeColor(t);
+  const t=g[0],y=LOC_PAD+t.idx*ROW_H+ROW_H/2,style=sotetsuTypeStyle(t);
   const screenUp=(t.up?sotetsuUpSign(l):-sotetsuUpSign(l))<0;
-  const band=bandHtml(`${t.typeFull||t.type}・${formalDest(t.dest)}`,t.cars?t.cars+"両":"",destNumSotetsu(t.dest,t));
+  const band=bandHtml(`${t.typeFull||t.type}・${formalDest(t.dest)}`,t.cars?t.cars+"両":"",destNumSotetsu(t.dest,t),"",style);
   const delay=t.delay?`<span class="delay-bubble">+${t.delay}分</span>`:"";
   const layers=g.slice(1,3).map((x,i)=>
    `<span class="stack-wrap" style="transform:translate(${(i+1)*7}px,${(i+1)*8}px);z-index:${-1-i}"><span class="stack-layer"></span></span>`).join("");
   const count="";/* 同一区間複数本は重ね輪郭のみで本数表示なし（デザイン仕様） */
   let attr=`data-sotetsu-train="${esc(t.trainNo)}"`;
   if(g.length>1){const key="sotetsu_"+t.idx+"_"+t.up;
-   stackGroups[key]=g.map(x=>{const c=sotetsuTypeColor(x);
-    return{operator:"sotetsu",code:x.trainNo,cls:"",style:`--bg:${c};--fg:#fff;--bd:${c}`,
+   stackGroups[key]=g.map(x=>{const xs=sotetsuTypeStyle(x);
+    return{operator:"sotetsu",code:x.trainNo,cls:"",style:typeStyleCss(xs),typeHtml:typeNameHtml(x.typeFull||x.typeAbbr,xs),
      type:x.typeFull||x.typeAbbr,dest:formalDest(x.dest),numHtml:destNumSotetsu(x.dest,x),
      sub:`${x.cars?x.cars+"両 ":""}${x.trainNo}`,delay:x.delay||0};});
    attr=`data-stack="${key}"`;}
   return `<button class="train-card ${screenUp?"up":"down"}" ${attr}
-   style="--bg:${color};--fg:#fff;--bd:${color};top:${y}px;z-index:3">
+   style="${typeStyleCss(style)};top:${y}px;z-index:3">
    ${layers}${delay}${count}${trainCardBodyHtml(screenUp,band,`<div class="sub">${trainIconSvg()}${cardPeopleHtml(0)}${womenBadgeHtml({op:"sotetsu",lineName:l.name,type:t.typeFull||t.type,dest:t.dest,cars:t.cars})}</div>`)}
   </button>`;}).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${sotetsuBanner()}
@@ -6723,7 +6924,7 @@ function renderSotetsuStations(keepScroll=true){
  bindOperatorSwitch(pane);bindNearby(pane);
  paneScrollRestore(pane,_scroll);}
 function showSotetsuSheet(t){
- const color=sotetsuTypeColor(t);
+ const style=sotetsuTypeStyle(t);
  /* 詳細の路線名は実際の系統で出す（新横浜線画面の東急列車は東急新横浜線） */
  const systemLabel=t.tokyu?"東急新横浜線"
   :sotetsuLineDef().id===1?"相鉄本線"
@@ -6744,7 +6945,7 @@ function showSotetsuSheet(t){
    <span>${isNext?`<span class="tag next-tag">次駅</span>`:passed&&x.will_stop?`<span class="tag">通過済み</span>`:""}</span></div>`;}).join("");
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:systemLabel,lineColor:"#009ad6",
-   typeHtml:`<span class="type-chip" style="--bg:${color};--fg:#fff;--bd:${color}">${esc(t.typeFull)}</span>`,
+   typeHtml:typeChipHtml(style,t.typeFull),
    no:genNoDisp(t.tokyu?"tokyu":"sotetsu",t.trainNo),cars:t.cars||"",destNumHtml:destNumSotetsu(t.dest,t),dest:t.dest,delay:t.delay||0,
    womenHtml:womenLinkHtml({op:t.tokyu?"tokyu":"sotetsu",lineName:systemLabel,
     type:t.typeFull,dest:t.dest,cars:t.cars}),
@@ -10532,7 +10733,7 @@ async function renderGenDepart(op,keepScroll=true){
    return departRowHtml({key:"g_"+op+"_"+t.key,
     badgeStyle:typeStyleCss(style),
     typeName:isFLinerTrain(t)?"Fライナー"+genDisplayType(op,line,t):(genDisplayType(op,line,t)||"－"),
-    typeHtml:isFLinerTrain(t)?flinerLogoHtml("in-badge")+esc(genDisplayType(op,line,t)):"",
+    typeHtml:isFLinerTrain(t)?flinerLogoHtml("in-badge")+esc(genDisplayType(op,line,t)):typeNameHtml(genDisplayType(op,line,t)||"－",style),
     dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
     destNumHtml:genDestNum(op,line,t.dest,t),order:`${i+1}番目の列車`,timeHtml,
     subHtml:(t.no?`<span class="train-no">${esc(t.noLabel||"列車番号")} ${esc(genNoDisp(trainOriginOp(t,op),t.no))}</span>`:"")
@@ -10764,7 +10965,7 @@ function renderGenLocation(op,keepScroll=true){
   /* カード帯のFライナー種別略称はFを付けて3文字（F快急／F急行／F特急） */
   const bandType=isFLinerTrain(t)&&dispType?"F"+dispType:dispType;
   const band=bandHtml(`${bandType}・${dest}`,t.cars?t.cars+"両":"",
-   genDestNum(op,line,dest,t),isFLinerTrain(t)?flinerLogoHtml("in-band"):"");
+   genDestNum(op,line,dest,t),isFLinerTrain(t)?flinerLogoHtml("in-band"):"",style);
   const delay=t.delay?`<span class="delay-bubble">+${t.delay}分</span>`:"";
   const layers=g.slice(1,3).map((x,i)=>
    `<span class="stack-wrap" style="transform:translate(${(i+1)*7}px,${(i+1)*8}px);z-index:${-1-i}"><span class="stack-layer"></span></span>`).join("");
@@ -10776,7 +10977,7 @@ function renderGenLocation(op,keepScroll=true){
     return{operator:"gen",genOp:op,code:x.t.key,cls:"",
      style:typeStyleCss(c),numHtml:genDestNum(op,line,x.t.dest,x.t),
      type:genDisplayType(op,line,x.t)||"－",
-     typeHtml:isFLinerTrain(x.t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,x.t)):"",
+     typeHtml:isFLinerTrain(x.t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,x.t)):typeNameHtml(genDisplayType(op,line,x.t)||"－",c),
      dest:formalDest(x.t.dest||""),
      sub:`${x.t.cars?x.t.cars+"両 ":""}${x.t.vehicleLabel?x.t.vehicleLabel+" ":""}${genNoDisp(trainOriginOp(x.t,op),x.t.no)}`,delay:x.t.delay||0};});
    attr=`data-stack="${key}"`;}
@@ -10936,7 +11137,7 @@ async function showGenTrainSheet(op,t){
   ||(idx>=stops.patternRange[0]-0.51&&idx<=stops.patternRange[1]+0.51);
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:genTrainSystemLabel(op,t,line),lineColor:segColor,
-   typeHtml:`<span class="type-chip" style="${typeStyleCss(style)}">${isFLinerTrain(t)?flinerLogoHtml("in-chip")+esc(genDisplayType(op,line,t)):esc(genDisplayType(op,line,t)||"－")}</span>`,
+   typeHtml:typeChipHtml(style,genDisplayType(op,line,t),isFLinerTrain(t)?flinerLogoHtml("in-chip"):""),
    trainName,no:t.no?genNoDisp(trainOriginOp(t,op),t.no):"",noLabel:t.noLabel||"",from:t.fromName||"",cars:t.cars||"",
    destNumHtml:genDestNum(op,line,t.dest,t),
    dest:formalDest(t.dest||genDirLabel(op,t.up?"up":"down",line).replace(/方面$/,"")),
@@ -11088,7 +11289,7 @@ window.__trainApp={
  setView,showHome,showLines,setOperator,refresh,cycleTheme,setAuto,navigateThrough,setLang,
  audit:{transferEntries,transferKey,extraNumberingImg,numBadgeHtml,sectionTitleHtml,
   destNumOdakyu,destNumKeio,destNumJr,destNumToei,destNumSotetsu,genDestNum,sectionNumHtml,sotetsuStationNum,sotetsuStationNumHtml,sotetsuRouteHint,globalDestNum,
-  operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
+  operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,typeNameHtml,typeChipHtml,jrTypeStyle,sotetsuTypeStyle,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
   patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,
