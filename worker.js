@@ -690,13 +690,13 @@ async function cachedUpstream(request, cacheKey, url, cacheMs, opts = {}) {
   } else {
     body = await upstream.text();
   }
-  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body));
+  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body, opts.dw));
   if (upstream.ok) timetableCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
   return jsonResponse(request, body, upstream.status,
     { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
 }
-function htmlTimetableText(html) {
-  const text = String(html || "")
+function htmlTextOf(html) {
+  return String(html || "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]+>/g, " ")
@@ -704,37 +704,143 @@ function htmlTimetableText(html) {
     .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/&#(\d+);/g, (mm, n) => String.fromCodePoint(+n))
     .replace(/\s+/g, " ").trim();
+}
+function halfDigits(t) {
+  return String(t || "").replace(/[０-９]/g,
+    (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+}
+/* HTML駅時刻表のパース。
+   旧実装はテキスト全体への正規表現で、時ブロックの分列挙が次の時まで
+   食い続けて全件05時台化（横浜市営・東武）したり、凡例の数字を時と
+   誤認して34:xx等のゴミを大量生成（京急）していた。
+   構造（東武 diagramBody / tr の時行）で読み、最初の表だけを取る
+   （ekitan系は平日表の後に休日表・反対方向表が続く）。
+   時刻は時0-27・分0-59の妥当なものだけ返す。 */
+function htmlTimetableText(html, dw) {
+  const src = String(html || "");
+  const text = htmlTextOf(src);
+  /* 凡例: 「あ・・・あざみ野」「中 = 中央林間」「羽−羽田空港…」「無印＝浦和美園」 */
+  const legend = {};
+  /* 行き先凡例の区間だけを見る（「種別 無印＝普通」を拾わないため） */
+  let legendText = text;
+  const legendAt = text.search(/行き先|行先/);
+  if (legendAt >= 0) {
+    legendText = text.slice(legendAt, legendAt + 600);
+    const bikouAt = legendText.indexOf("備考");
+    if (bikouAt > 0) legendText = legendText.slice(0, bikouAt);
+  }
+  for (const lm of legendText.matchAll(/(?:^|\s)(\S{1,3})\s*(?:・・・|−|=|＝)\s*([^\s／/、]+)/g)) {
+    if (!legend[lm[1]] && !/^\d+$/.test(lm[1])) legend[lm[1]] = lm[2];
+  }
+  const expandDest = (abbr) => legend[abbr] || abbr || legend["無印"] || "";
+  const validTime = (h, m) => h >= 0 && h <= 27 && m >= 0 && m <= 59;
   const entries = [];
+  const push = (h, m, raw) => {
+    if (validTime(h, m) && entries.length < 800) {
+      entries.push({ time: String(h).padStart(2, "0") + ":" +
+        String(m).padStart(2, "0"), raw: String(raw || "").trim() });
+    }
+  };
+
+  /* 東武: li.diagramBody > div.time + div.weekday/saturday/holiday。
+     種別は span の class（d_04等）と凡例の対応、行先は top_mark。 */
+  if (src.includes("diagramBody")) {
+    const typeByClass = {};
+    for (const tm of src.matchAll(/<span class="(d_\d+)">([^<]+)<\/span>/g)) {
+      if (!typeByClass[tm[1]]) typeByClass[tm[1]] = tm[2].trim();
+    }
+    const dayClass = dw === "1" ? "saturday" : dw === "2" ? "holiday" : "weekday";
+    for (const row of src.match(/<li class="diagramBody">[\s\S]*?<\/li>/g) || []) {
+      const hourM = row.match(/<div class="time">\s*(\d{1,2})\s*<\/div>/);
+      if (!hourM) continue;
+      const hour = +hourM[1];
+      const dayM = row.match(new RegExp(
+        '<div class="' + dayClass + '[^"]*">([\\s\\S]*?)(?=<div class="(?:weekday|saturday|holiday)|</li>)'));
+      const cell = dayM ? dayM[1] : "";
+      for (const train of cell.match(/parallelClockDisp[\s\S]*?(?=parallelClockDisp|$)/g) || []) {
+        const minM = train.match(/<span class="(d_\d+)">\s*(\d{2})\s*<\/span>/);
+        if (!minM) continue;
+        const markM = train.match(/<span class="top_mark">([\s\S]*?)<\/span>/);
+        const mark = markM ? htmlTextOf(markM[1]) : "";
+        const type = typeByClass[minM[1]] || "普通";
+        push(hour, +minM[2], type + " " + expandDest(mark));
+      }
+    }
+    if (entries.length) return { title: text.slice(0, 300), entries };
+  }
+
+  /* tr の時行（横浜市営・京急・京成・埼玉高速 ekitan系）。
+     時が連続する最初の表だけを取る（次の表の開始で打ち切る）。 */
+  const typeBySyasyu = {};
+  for (const tm of src.matchAll(/syasyu(\d+)[^>]*>(?:<span[^>]*>[^<]*<\/span>)?\s*([^<\s]+)/g)) {
+    if (!typeBySyasyu[tm[1]] && /[^\d]/.test(tm[2])) typeBySyasyu[tm[1]] = tm[2];
+  }
+  let prevHour = null, hourRows = 0, firstHour = null;
+  for (const row of src.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+    const cells = [...row.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)]
+      .map((c) => c[1]);
+    if (cells.length < 2) continue;
+    const hourText = halfDigits(htmlTextOf(cells[0]));
+    if (!/^\d{1,2}$/.test(hourText)) continue;
+    const hour = +hourText;
+    if (hour > 27) continue;
+    /* 時の欠落（列車の無い時）は許すが、最初の時に戻ったら次の表 */
+    if (firstHour != null && hour === firstHour && hourRows >= 3) break;
+    if (prevHour != null) {
+      const diff = (hour - prevHour + 24) % 24;
+      if (diff === 0 || diff > 12) break;
+    }
+    const cell = cells[1];
+    const before = entries.length;
+    /* 横浜市営 ekitan: li に data-tr-type / data-dest / time-min */
+    const lis = [...cell.matchAll(/data-tr-type="([^"]*)" data-dest="([^"]*)"[\s\S]*?time-min[^>]*>\s*(\d{1,2})\s*</g)];
+    if (lis.length) {
+      for (const li of lis) push(hour, +li[3], li[1] + " " + li[2]);
+    } else if (cell.includes("syasyubox")) {
+      /* 京急: syasyubox の class が種別、本文が行先略号＋分 */
+      for (const boxM of cell.matchAll(/<div class="syasyubox syasyu(\d+)">([\s\S]*?)(?=<div class="syasyubox|<\/td>|$)/g)) {
+        const cls = boxM[1];
+        const toks = halfDigits(htmlTextOf(boxM[2])).split(" ").filter(Boolean);
+        const minTok = toks.find((t) => /^\d{2}$/.test(t));
+        if (!minTok) continue;
+        const abbr = toks.filter((t) => t !== minTok && !/^[A-Z]$/.test(t)).join("");
+        push(hour, +minTok, (typeBySyasyu[cls] || "普通") + " " + expandDest(abbr));
+      }
+    } else {
+      /* 汎用: 「[種別]略号 分」「略号 分」「分」の列挙（全角分含む） */
+      const toks = halfDigits(htmlTextOf(cell)).split(" ").filter(Boolean);
+      let prefix = [];
+      for (const tok of toks) {
+        if (/^\d{2}$/.test(tok) && +tok <= 59) {
+          let type = "普通", abbr = "";
+          for (const pre of prefix) {
+            const bm = pre.match(/^\[([^\]]+)\](.*)$/);
+            if (bm) { type = bm[1]; if (bm[2]) abbr = bm[2]; }
+            else if (/^[A-Z]$/.test(pre)) { /* 備考記号は読み飛ばす */ }
+            else abbr = pre;
+          }
+          push(hour, +tok, type + " " + expandDest(abbr));
+          prefix = [];
+        } else {
+          prefix.push(tok);
+        }
+      }
+    }
+    if (firstHour == null) firstHour = hour;
+    if (entries.length > before) { prevHour = hour; hourRows++; }
+    else if (prevHour != null) prevHour = hour;
+  }
+  if (entries.length && hourRows >= 2) {
+    return { title: text.slice(0, 300), entries };
+  }
+  entries.length = 0;
+
+  /* コロン形式（「5:21 普通 成田空港 …」）のフォールバック。
+     妥当な時刻だけを返し、ゴミ時刻（34:xx等）は出さない。 */
   const re = /(?:^|\s)([0-9]{1,2})\s*[:：]\s*([0-9]{2})(?=\s|$)/g;
   let m;
   while ((m = re.exec(text)) && entries.length < 800) {
-    entries.push({ time: m[1].padStart(2, "0") + ":" + m[2],
-      raw: text.slice(m.index, m.index + 80).trim() });
-  }
-  /* 駅探形式（時ブロック＋分列挙）にも対応する。
-     凡例（「あ・・・あざみ野」「浦−浦賀」）を展開し、
-     「[普通]あ 48」「浦 24」のような略号＋分を種別・行先付きで返す。
-     凡例が無い略号は展開しない（推測しない）。 */
-  if (entries.length < 20) {
-    const legend = {};
-    for (const lm of text.matchAll(/(?:^|\s)(\S{1,2})(?:・・・|−|-|=)\s*([^\s／/、]+)/g)) {
-      if (!legend[lm[1]]) legend[lm[1]] = lm[2];
-    }
-    const hourRe = /(?:^|\s)([0-9]{1,2})\s+((?:\[[^\]]+\]\S*\s+[0-9]{2}\s+|\S{1,2}\s+[0-9]{2}\s+|[0-9]{2}\s+){2,})/g;
-    while ((m = hourRe.exec(text)) && entries.length < 800) {
-      const hour = m[1].padStart(2, "0");
-      const tokens = m[2].match(/\[[^\]]+\]\S*\s+[0-9]{2}|\S{1,2}\s+[0-9]{2}|[0-9]{2}/g) || [];
-      for (const token of tokens) {
-        const mm = token.match(/([0-9]{2})$/);
-        if (!mm) continue;
-        let raw = token;
-        const bm = token.match(/^(\[[^\]]+\])(\S*)\s+[0-9]{2}$/);
-        const am = token.match(/^(\S{1,2})\s+[0-9]{2}$/);
-        if (bm && legend[bm[2]]) raw = bm[1] + legend[bm[2]];
-        else if (am && legend[am[1]] && !/^[0-9]+$/.test(am[1])) raw = legend[am[1]];
-        entries.push({ time: hour + ":" + mm[1], raw });
-      }
-    }
+    push(+m[1], +m[2], text.slice(m.index, m.index + 80).trim());
   }
   return { title: text.slice(0, 300), entries };
 }
@@ -769,7 +875,7 @@ async function handleTimetable(request, url) {
     }
     return cachedUpstream(request, "keisei-tt:" + path + ":" + dw,
       "https://keisei.ekitan.com/search/timetable/station/" + m[1] + "/" + m[2] +
-      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+      "?dw=" + dw, 3600 * 1000, { htmlText: true, dw });
   }
   if (path === "/keikyu/timetable") {
     const slCode = url.searchParams.get("slCode") || "";
@@ -783,7 +889,7 @@ async function handleTimetable(request, url) {
     const upstream = "https://norikae.keikyu.co.jp/transit/norikae/T5?USR=PC&slCode=" +
       encodeURIComponent(slCode) + "&rsf=&SJ=0&tFlg=0&dw=" + dw + "&d=" + d;
     return cachedUpstream(request, "keikyu-tt:" + slCode + ":" + d + ":" + dw,
-      upstream, 3600 * 1000, { htmlText: true, encoding: "shift_jis" });
+      upstream, 3600 * 1000, { htmlText: true, dw, encoding: "shift_jis" });
   }
   if ((m = path.match(/^\/srail\/timetable\/(289-[1-7])\/(d[12])$/))) {
     const dw = url.searchParams.get("dw") || "0";
@@ -793,7 +899,7 @@ async function handleTimetable(request, url) {
     }
     return cachedUpstream(request, "srail-tt:" + path + ":" + dw,
       "https://s-rail.ekitan.com/norikae/timetable/station/" + m[1] + "/" + m[2] +
-      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+      "?dw=" + dw, 3600 * 1000, { htmlText: true, dw });
   }
   if ((m = path.match(/^\/yokohama\/timetable\/([0-9]{3}-[0-9]{1,2})\/(d[12])$/))) {
     const dw = url.searchParams.get("dw") || "0";
@@ -803,21 +909,22 @@ async function handleTimetable(request, url) {
     }
     return cachedUpstream(request, "yokohama-tt:" + path + ":" + dw,
       "https://ekitan.com/timetable/railway/line-station/" + m[1] + "/" + m[2] +
-      "?dw=" + dw, 3600 * 1000, { htmlText: true });
+      "?dw=" + dw, 3600 * 1000, { htmlText: true, dw });
   }
   if (path === "/tobu/timetable") {
     const linkId = url.searchParams.get("linkId") || "";
     const nodeId = url.searchParams.get("nodeId") || "";
     const updown = url.searchParams.get("updown") || "";
+    const dw = url.searchParams.get("dw") || "0";
     if (!/^[0-9]{8}$/.test(linkId) || !/^[0-9]{8}$/.test(nodeId) ||
-        !["0", "1"].includes(updown) ||
-        [...url.searchParams.keys()].some((k) => !["linkId", "nodeId", "updown"].includes(k))) {
+        !["0", "1"].includes(updown) || !["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => !["linkId", "nodeId", "updown", "dw"].includes(k))) {
       return jsonResponse(request, { error: "bad request" }, 400);
     }
     const upstream = "https://transfer-internal.navitime.biz/tobu/pc/diagram/BusDiagram?linkId=" +
       linkId + "&nodeId=" + nodeId + "&updown=" + updown;
-    return cachedUpstream(request, "tobu-tt:" + linkId + ":" + nodeId + ":" + updown,
-      upstream, 3600 * 1000, { htmlText: true });
+    return cachedUpstream(request, "tobu-tt:" + linkId + ":" + nodeId + ":" + updown + ":" + dw,
+      upstream, 3600 * 1000, { htmlText: true, dw });
   }
   if (path === "/jr/routes") {
     const fromName = url.searchParams.get("fromName") || "";
@@ -916,9 +1023,18 @@ async function handleJrHokkaido(request, url) {
       const stops = tr.stations || [];
       const i = stops.findIndex((x) => String(x.key) === station);
       if (i < 0 || i === stops.length - 1) continue;
+      /* name は「普通列車」「エアポート１０号」「すずらん１号」等の列車名。
+         全件特急にせず種別へ写像する */
+      const nm = String(tr.name || "");
+      const type = /^普通列車/.test(nm) ? "普通"
+        : /エアポート|はこだてライナー|ニセコライナー|ホームライナー|なよろ|きたみ|しれとこ摩周/.test(nm) ? "快速"
+        : /はやぶさ|はやて/.test(nm) ? "北海道新幹線"
+        : nm ? "特急" : "普通";
       departures.push({ time: String(stops[i].time || "").slice(0, 5),
         destKey: tr.shuEkiKey || "", no: String(tr.cbango || ""), start: i === 0,
-        senku: tr._senku || "", type: tr.name ? "特急" : "普通",
+        senku: tr._senku || "", type,
+        nickname: /^(普通列車|エアポート)/.test(nm) ? "" : nm,
+        afterKeys: stops.slice(i + 1).map((x) => String(x.key)),
         cars: tr.ryosu || null });
     }
     departures.sort((a, b) => a.time.localeCompare(b.time));
@@ -979,14 +1095,21 @@ async function handleKeihan(request, url) {
     }
     const { trains } = await keihanStartList();
     const out = [];
+    const validT = (t) => {
+      const m = String(t || "").match(/^(\d{2}):(\d{2})$/);
+      return !!m && +m[1] <= 27 && +m[2] <= 59;
+    };
     for (const t of trains) {
-      const i = t.stops.findIndex((s) => s.num === station && /^\d{2}:\d{2}$/.test(s.time));
-      if (i < 0 || i === t.stops.length - 1) continue;
-      const dest = t.stops[t.stops.length - 1];
+      /* 99:99 は通過・信号場の時刻。寝屋川信号場は駅として扱わない */
+      const stops = t.stops.filter((s) => !/信号場$/.test(s.name || ""));
+      const i = stops.findIndex((s) => s.num === station && validT(s.time));
+      if (i < 0 || i === stops.length - 1) continue;
+      const dest = stops[stops.length - 1];
+      if (!dest || /信号場$/.test(dest.name || "")) continue;
       const destNo = +dest.num.slice(2);
       /* 方向: 中之島・交野・宇治方面は下り、本線は番号が増える向きが出町柳方面（上り） */
       const up = destNo >= 51 ? false : destNo > +station.slice(2);
-      out.push({ time: t.stops[i].time, dest: dest.name, destNum: dest.num, up, wdf: t.wdf, type: t.type || "" });
+      out.push({ time: stops[i].time, dest: dest.name, destNum: dest.num, up, wdf: t.wdf, type: t.type || "" });
     }
     out.sort((a, b) => a.time.localeCompare(b.time));
     return jsonResponse(request, { departures: out }, 200,
@@ -1575,6 +1698,7 @@ async function handleJrShikoku(request, url) {
         time: stops[i].time.padStart(5, "0"), no,
         dest: stops[stops.length - 1].name,
         next: stops[i + 1] ? stops[i + 1].name : "",
+        after: stops.slice(i + 1).map((s) => s.name),
         fromName: i === 0 ? "__START__" : "",
       });
     }

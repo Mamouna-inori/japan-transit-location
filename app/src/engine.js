@@ -4823,6 +4823,7 @@ let keioLine=store.get("keioLine","keio");
 let selK=store.get("keioSel",{station:"016",dir:"down"});
 let myStationsK=myStationStore.load("keio");
 let keioDepart=[],keioDepartNote="",keioDepartExhaustive=false;
+let keioToeiSupplement=[],keioToeiExhaustive=false;
 /* 都営新宿線（京王新線画面の東側延長。S02新宿三丁目〜S21本八幡） */
 const TOEI_STATIONS={S01:"新宿",S02:"新宿三丁目",S03:"曙橋",S04:"市ヶ谷",S05:"九段下",S06:"神保町",S07:"小川町",S08:"岩本町",S09:"馬喰横山",S10:"浜町",S11:"森下",S12:"菊川",S13:"住吉",S14:"西大島",S15:"大島",S16:"東大島",S17:"船堀",S18:"一之江",S19:"瑞江",S20:"篠崎",S21:"本八幡"};
 const TOEI_COLOR="#b0c144",TOEI_DARK="#6d7d14";
@@ -4923,8 +4924,23 @@ function timeToMin(hhmm){
  let v=h*60+m;if(v<240)v+=1440;return v;}
 async function buildKeioDepart(){
  keioDepartExhaustive=false;
- if(String(selK.station).startsWith("S")){keioDepart=[];
-  keioDepartNote="都営新宿線区間は在線列車の接近順で表示しています。時刻情報はありません。";return;}
+ if(String(selK.station).startsWith("S")){
+  /* 都営新宿線区間: 都営側の駅時刻表補完（メトロ時刻表API）を流用する。
+     京王 dir up=本八幡方面=都営down、down=京王八王子方面=都営up */
+  keioDepart=[];keioToeiSupplement=[];keioToeiExhaustive=false;
+  try{
+   const tl=TOEI_LINES.find(l=>l.id===3);
+   const lineObj={id:tl.id,stations:tl.stations.map(x=>[x[0],x[0],x[1]])};
+   const station=lineObj.stations.find(x=>x[0]===selK.station);
+   if(station){
+    const entries=await fetchTimetableSupplement("toei",lineObj,station,
+     selK.dir==="up"?"down":"up");
+    keioToeiSupplement=[...entries];
+    keioToeiExhaustive=!!entries.exhaustive;}
+  }catch(e){/* 補完失敗時は在線のみ */}
+  keioDepartNote=keioToeiSupplement.length?""
+   :"都営新宿線区間は在線列車の接近順で表示しています。";
+  return;}
  const line=keioLineDef();
  const stIdx=line.stations.indexOf(selK.station);
  const now=new Date();let nowMin=now.getHours()*60+now.getMinutes();if(nowMin<240)nowMin+=1440;
@@ -4997,24 +5013,48 @@ async function loadKeioStops(t){
   +truncationNoticeHtml(dia[dia.length-1]?.sn?.replace("笹塚","笹塚"),keioDest(t));}
 function toeiDepartCards(){
  const stIdx=21-parseInt(selK.station.slice(1),10);
- const list=toeiTrains.map(t=>({t,idx:toeiTrainIndex(t)}))
+ const live=toeiTrains.map(t=>({t,idx:toeiTrainIndex(t)}))
   .filter(x=>x.idx!=null&&x.t.up===(selK.dir==="up"))
   .filter(x=>selK.dir==="up"?x.idx>=stIdx-0.01:x.idx<=stIdx+0.01)
-  .filter(x=>formalDest(x.t.dest)!==TOEI_STATIONS[selK.station])
-  .sort((a,b)=>selK.dir==="up"?a.idx-b.idx:b.idx-a.idx).slice(0,40);
- return list.map(({t,idx},i)=>{
+  .filter(x=>formalDest(x.t.dest)!==TOEI_STATIONS[selK.station]);
+ const list=live.map(x=>({...x,
+  depMin:jrNowMin()+Math.abs(x.idx-stIdx)*2+(x.t.delay||0)}));
+ const haveNo=new Set(list.map(x=>normTrainNo("toei",x.t.no)).filter(Boolean));
+ const used=new Set();
+ for(const e of keioToeiSupplement){
+  if(list.length>=40)break;
+  if(e.no&&haveNo.has(normTrainNo("toei",e.no)))continue;
+  const dupIdx=list.findIndex((x,xi)=>!used.has(xi)&&!x.supplement
+   &&destsEquivalent(x.t.dest,e.dest)&&typesEquivalent(x.t.type,e.type)
+   &&Math.abs(x.depMin-genTimeMin(e.time))<=3);
+  if(dupIdx>=0){used.add(dupIdx);continue;}
+  list.push({t:{no:e.no,type:e.type||"各駅停車",up:selK.dir==="up",
+    delay:0,dest:e.dest,from:e.fromName==="__START__"?TOEI_STATIONS[selK.station]:""},
+   idx:stIdx,depMin:genTimeMin(e.time),supplement:true,depTime:e.time});
+  if(e.no)haveNo.add(normTrainNo("toei",e.no));}
+ list.sort((a,b)=>a.depMin-b.depMin);
+ const trimmed=list.slice(0,40);
+ const line=keioLineDef();
+ const finalFlags=(keioToeiExhaustive&&trimmed.length&&trimmed.length<40)
+  ?finalTrainFlags(trimmed.map(x=>({dest:x.t.dest,depMin:x.depMin})),
+    line.stations.map(c=>keioStation(c)?.name||c),
+    line.stations.indexOf(selK.station),selK.dir==="up"?-1:1)
+  :[];
+ return trimmed.map(({t,idx,supplement,depTime},i)=>{
   const dist=Math.round(Math.abs(idx-stIdx));
   return departRowHtml({
    key:"t_"+t.no,badgeCls:"",badgeStyle:typeStyleCss(typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR)),
    typeHtml:typeNameHtml(t.type,typeStyleFor("toei",displayTypeName(t.type),TOEI_COLOR)),
    typeName:t.type,dest:t.dest,destNumHtml:destNumToei(t.dest,3),order:`${i+1}番目の列車`,
-   timeHtml:dist===0?`停車中<span class="suffix"> 現在</span>`:`${dist}<span class="suffix"> 駅先</span>`,
+   timeHtml:supplement?`${esc(depTime)}<span class="suffix"> 発</span>`
+    :dist===0?`停車中<span class="suffix"> 現在</span>`:`${dist}<span class="suffix"> 駅先</span>`,
    subHtml:`<span class="train-no">列車番号 ${esc(t.no)}</span>${t.delay?`<span class="delay-pill">+${t.delay}分</span>`:""}`,
    metaHtml:`<span>${t.from?esc(t.from)+"発":""}</span>`,
    guideHtml:guideHtml([
+    finalFlags[i]?"最終列車です。":"",
     t.from?`${t.from}発です。`:""]),
    womenHtml:womenLinkHtml({op:"toei",lineName:"都営新宿線",type:t.type,dest:t.dest}),
-   posHtml:posLineHtml(describePos(
+   posHtml:supplement?"":posLineHtml(describePos(
     Array.from({length:21},(_,i)=>TOEI_STATIONS["S"+String(21-i).padStart(2,"0")]),
     idx,stIdx,t.up))});}).join("");}
 function renderKeioDepart(keepScroll=true){
@@ -5734,6 +5774,9 @@ function jrNowRawMin(){
 function jrNowMin(){
  let v=jrNowRawMin();if(v<240)v+=1440;return v;}
 const jrRouteSupplementCache=new Map();
+/* 補完キャッシュは5分バケットで期限を切る（終電間際に古い補完で
+   最終判定しないため） */
+function supplementBucket(){return Math.floor(Date.now()/300000);}
 function jrDepartList(){
  const st=jrStation();if(!st)return[];
  const now=jrNowMin(),wantUp=selJ.dir==="up";
@@ -5761,7 +5804,7 @@ function jrDepartList(){
   const sortKey=prospect??plan;
   if(sortKey==null||sortKey<now-2)continue;
   list.push({t,e,plan,prospect,sortKey});}
- const suppKey=[selJ.screen,st[1],selJ.dir].join("|");
+ const suppKey=[selJ.screen,st[1],selJ.dir,supplementBucket()].join("|");
  const supp=jrRouteSupplementCache.get(suppKey)||[];
  const have=new Set(list.map(x=>normTrainNo("jr",x.t.trainNo)).filter(Boolean));
  const usedLive=new Set();
@@ -5793,7 +5836,7 @@ function jrDepartList(){
  return list.slice(0,40);}
 async function fetchJrRouteSupplement(){
  const scr=jrScreen(),st=jrStation();if(!scr||!st)return;
- const key=[selJ.screen,st[1],selJ.dir].join("|");
+ const key=[selJ.screen,st[1],selJ.dir,supplementBucket()].join("|");
  if(jrRouteSupplementCache.has(key))return;
  const end=selJ.dir==="up"?scr.stations[0]:scr.stations[scr.stations.length-1];
  if(!end||end[1]===st[1]){jrRouteSupplementCache.set(key,[]);return;}
@@ -5805,27 +5848,34 @@ async function fetchJrRouteSupplement(){
   const allowed=[...jrAllowedLineNames(st[1])].sort((a,b)=>b.length-a.length);
   const stIdx=scr.stations.findIndex(x=>x[1]===st[1]);
   const entries=[];
+  let eligibleCount=0,hasNextDay=false;
   for(const route of d.routes||[]){
    const leg=(route.lines||[])[0];if(!leg)continue;
    if(stripPrefecture(leg.from?.name||"")!==st[1])continue;
    const legName=jrNormLineName(leg.name||"");
    const lineHit=allowed.find(a=>legName.startsWith(a));
-   if(!lineHit)continue;
+   if(!lineHit)continue; /* 許可系統外経路は補完にも件数判定にも入れない */
    const toName=stripPrefecture(leg.to?.name||"");
    const toIdx=scr.stations.findIndex(x=>x[1]===toName);
    if(toIdx>=0&&(selJ.dir==="up"?toIdx>stIdx:toIdx<stIdx))continue;
    const time=String(leg.from?.date||leg.from?.onTimeDate||"").slice(11,16);
-   if(!time)continue;
+   if(!validClockTime(time))continue;
+   eligibleCount++;
+   /* 翌朝分（4時境界の向こう側）は補完に入れないが、終電を越えて
+      翌朝まで見えている証明として件数判定に使う */
+   const th=+time.slice(0,2);
+   if(th>=4&&th<=9&&genTimeMin(time)<jrNowMin()-120){hasNextDay=true;continue;}
    const type=legName.slice(lineHit.length).replace(/電車$/,"")||"普通";
    entries.push({time,type,lineName:leg.name||"",
     dest:stripPrefecture(String(leg.boundFor||"").replace(/行$/,"")),no:"",
     platform:String(leg.from?.platform?.number||""),
     delay:leg.from?.delayMinutes||0});}
   const supp=futureTimetableEntries(entries,st[1]).slice(0,7);
-  /* Val経路検索は最大7経路。7件に達しなければ画面端方面の残り列車は
-     これで全部（終電まで網羅）とみなし、最終列車判定に使う。
-     取得失敗時は exhaustive=false で推測表示しない。 */
-  supp.exhaustive=(d.routes||[]).length<7;
+  /* Val経路検索は最大7経路。許可系統の当日分が7件未満で、かつ
+     全経路も7件未満（窓で切れていない）か、翌朝分まで見えている
+     場合だけ終電まで網羅とみなす。取得失敗時は exhaustive=false。 */
+  supp.exhaustive=hasNextDay
+   ||((d.routes||[]).length<7&&eligibleCount<7);
   jrRouteSupplementCache.set(key,supp);
  }catch(e){jrRouteSupplementCache.set(key,[]);}}
 function jrScreenHeadHtml(){
@@ -5914,11 +5964,11 @@ function renderJrDepart(keepScroll=true){
      stopsHtml:jrYamanoteStopsHtml(t)});}).join("")}</div>`;
  }else{
   const list=jrDepartList();
-  if(list.length<40&&!jrRouteSupplementCache.has([selJ.screen,st?.[1],selJ.dir].join("|")))
+  if(list.length<40&&!jrRouteSupplementCache.has([selJ.screen,st?.[1],selJ.dir,supplementBucket()].join("|")))
    fetchJrRouteSupplement().then(()=>{if(operator==="jr")renderJrDepart(true);});
   /* JR東日本 最終列車判定: Val補完が終電まで網羅でき、表示が40本で
      切れていない場合だけ。停車・通過は列車時刻表の pass で確定する。 */
-  const jrSupp=jrRouteSupplementCache.get([selJ.screen,st?.[1],selJ.dir].join("|"))||[];
+  const jrSupp=jrRouteSupplementCache.get([selJ.screen,st?.[1],selJ.dir,supplementBucket()].join("|"))||[];
   const jrFinalFlags=(jrSupp.exhaustive&&list.length&&list.length<40)
    ?finalTrainFlags(list.map(({t,sortKey})=>({dest:t.dest,
      depMin:sortKey,preDepart:!!t.preDepart,
@@ -6340,7 +6390,7 @@ function renderToeiDepart(keepScroll=true){
  const pane=$("pane-depart"),scroll=pane.scrollTop;keepPaneHeight(pane);
  const l=toeiLineDef();
  const stIdx=l.stations.findIndex(x=>x[0]===selT.station);
- const suppKey=[l.id,selT.station,selT.dir].join("|");
+ const suppKey=[l.id,selT.station,selT.dir,supplementBucket()].join("|");
  if(!toeiSupplementCache.has(suppKey)){
   toeiSupplementCache.set(suppKey,[]);
   fetchTimetableSupplement("toei",{id:l.id,stations:l.stations.map(x=>[x[0],x[0],x[1]])},
@@ -6740,7 +6790,7 @@ async function renderSotetsuDepart(keepScroll=true){
   .sort((a,b)=>Math.abs(a.idx-stIdx)-Math.abs(b.idx-stIdx)).slice(0,40);
  await Promise.all(list.map(t=>sotetsuStopsFor(t)));
  /* 相鉄stations timetablesで未出発列車を補完する */
- let sotetsuSupplement=[];
+ let sotetsuSupplement=[],sotetsuExhaustive=false;
  try{
   const sd=typeof selS.station==="number"?await genFetchJson(`https://api.sotetsuapp.com/api/v1/stations/${selS.station}`):{timetables:[]};
   const wantToward=selS.dir==="up"?"up":"down";
@@ -6753,8 +6803,13 @@ async function renderSotetsuDepart(keepScroll=true){
      dest:x.destination_station_name_ja||"",destId:x.destination_station_id,
      no:String(x.train_no||""),
      platform:String(x.platform||""),delay:x.delay||0,cars:x.train_length||null});}}
+  /* 相鉄 stations timetables は次発型（上限7本）。rawが7本未満、
+     または翌朝分を含む場合だけ終電まで網羅とみなす */
+  sotetsuExhaustive=supplementProof({fetchOk:true,nextTrainLimit:7,
+   rawCount:sotetsuSupplement.length,
+   rawTimes:sotetsuSupplement.map(x=>x.time)});
   sotetsuSupplement=futureTimetableEntries(sotetsuSupplement,stName);
- }catch(e){sotetsuSupplement=[];}
+ }catch(e){sotetsuSupplement=[];sotetsuExhaustive=false;}
  list=list.map(t=>{
   const e=(t.timetable||[]).find(x=>x.stationName.ja===stName);
   return{t,e,sortKey:e?jrTimeMin(e.prospectArrival||e.planArrival):null};})
@@ -6778,6 +6833,14 @@ async function renderSotetsuDepart(keepScroll=true){
    e:{planArrival:e.time,prospectArrival:e.time},sortKey:genTimeMin(e.time)});
   if(e.no)haveSotetsu.add(normTrainNo("sotetsu",e.no));}
  list.sort((a,b)=>(a.sortKey??9999)-(b.sortKey??9999));
+ const sotetsuFinalFlags=(sotetsuExhaustive&&list.length&&list.length<40)
+  ?finalTrainFlags(list.map(({t,sortKey})=>({dest:t.dest,depMin:sortKey,
+     passes:destName=>{
+      const hit=(t.sotetsuStops||[]).find(x=>genNormName(x.name_ja||"")
+       ===genNormName(destName));
+      return hit?!hit.will_stop:null;}})),
+    l.stations.map(x=>x[2]),stIdx,sign)
+  :[];
  const cards=list.map(({t,e},i)=>{
   const late=e.planArrival&&e.prospectArrival&&jrTimeMin(e.prospectArrival)>jrTimeMin(e.planArrival);
   const style=sotetsuTypeStyle(t);
@@ -6789,6 +6852,7 @@ async function renderSotetsuDepart(keepScroll=true){
    metaHtml:`<span>${t.cars?t.cars+"両":""}</span>`,
    posHtml:t.supplement?"":posLineHtml(describePos(l.stations.map(x=>x[2]),t.idx,stIdx,(t.up?sotetsuUpSign(l):-sotetsuUpSign(l))<0)),
    guideHtml:guideHtml([
+    sotetsuFinalFlags[i]?"最終列車です。":"",
     nextStopGuide((()=>{const stops=t.sotetsuStops||[];
      const si=stops.findIndex(x=>x.name_ja===stName);
      return si>=0&&stops[si+1]&&!stops[si+1].will_stop
@@ -10130,10 +10194,13 @@ function timetableTarget(){
 function timetableDw(){
  const d=new Date(Date.now()+9*3600*1000).getUTCDay();
  return d===6?"1":d===0?"2":"0";}
+function validClockTime(t){
+ const m=String(t||"").match(/^(\d{1,2}):(\d{2})$/);
+ return !!m&&+m[1]<=27&&+m[2]<=59;}
 function futureTimetableEntries(entries,stationName){
  const now=jrNowMin();
  return (entries||[]).map(e=>({...e,dest:formalDest(e.dest||"")}))
-  .filter(e=>e.time&&genTimeMin(e.time)!=null&&genTimeMin(e.time)>=now-2)
+  .filter(e=>validClockTime(e.time)&&genTimeMin(e.time)>=now-2)
   .filter(e=>!stationName||formalDest(e.dest)!==formalDest(stationName))
   .sort((a,b)=>genTimeMin(a.time)-genTimeMin(b.time));}
 function parseNavitimeTimetable(json,padNo){
@@ -10148,18 +10215,115 @@ function parseNavitimeTimetable(json,padNo){
      dest,no:padNo&&/^\d+$/.test(String(op.train_no||""))?String(op.train_no).padStart(4,"0"):String(op.train_no||""),platform:String(op.platform||"").replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0)),
      fromName:op.is_departure?"__START__":"",guide:change?`${change}。`:""});}}}
  return out;}
-function parseMetroTimetable(json,dirEndName){
+/* メトロ/都営駅時刻表の方向選択。方向名は画面終端駅名と一致しないことが多い
+   （直通画面では終端が小田原・中央林間・東武動物公園等、方向名は代々木上原・
+   渋谷等）。画面(line/stIdx/dir)を渡し、方向名の構成駅が進行方向前方にある
+   アイテムを採用する。同方向に複数アイテム（綾瀬の北綾瀬/我孫子、都庁前の
+   練馬・光が丘/飯田橋・両国等）はマージする。構成駅が画面外の場合は、
+   その駅と選択駅を含む基礎路線の駅順と画面の向きの対応で判定し、
+   対応が証明できないもの（中野坂上の方南町等）は採用しない。 */
+function metroDirComponents(dirNames){
+ return (dirNames||[]).flatMap(n=>String(n||"").split(/[・／/]/))
+  .map(x=>x.replace(/[（(][^）)]*[）)]/g,"").replace(/方面$/,"").trim())
+  .filter(Boolean);}
+function oedoStationNum(name){
+ const l=TOEI_LINES.find(x=>x.id===1);
+ const hit=l.stations.find(x=>genNormName(x[1])===genNormName(name));
+ return hit?parseInt(hit[0].slice(1),10):null;}
+function metroBaseDirectionSign(comp,stationName,line,stIdx){
+ /* 構成駅が画面外: 選択駅と構成駅を含む基礎路線を探し、基礎路線での
+    向き（添字増減）が画面のどちらの向きに対応するか、共通駅の並びで決める。
+    共通駅が選択駅だけの場合は対応を証明できないため null。 */
+ const pools=[];
+ for(const op of Object.keys(GEN_DATA||{})){
+  if(!Array.isArray(GEN_DATA[op]))continue;
+  for(const l of GEN_DATA[op])if(l&&Array.isArray(l.stations))
+   pools.push(l.stations.map(x=>x[2]));}
+ for(const l of TOEI_LINES)pools.push(l.stations.map(x=>x[1]));
+ if(typeof JR_SCREENS!=="undefined")
+  for(const scr of Object.values(JR_SCREENS))
+   if(scr&&Array.isArray(scr.stations))pools.push(scr.stations.map(x=>x[1]));
+ for(const names of pools){
+  const ci=names.findIndex(n=>genNormName(n)===genNormName(comp));
+  const si=names.findIndex(n=>genNormName(n)===genNormName(stationName));
+  if(ci<0||si<0||ci===si)continue;
+  const common=names.map((n,i)=>({n,i,screen:genStationIdxByName(line,n)}))
+   .filter(x=>x.screen!=null);
+  if(common.length<2)continue;
+  const sorted=[...common].sort((a,b)=>a.i-b.i);
+  const screenAsc=sorted.every((x,i)=>i===0||x.screen>sorted[i-1].screen);
+  const screenDesc=sorted.every((x,i)=>i===0||x.screen<sorted[i-1].screen);
+  if(!screenAsc&&!screenDesc)continue;
+  const baseSign=ci>si?1:-1;
+  return screenAsc?baseSign:-baseSign;}
+ return null;}
+function metroDirectionAdopt(dirNames,ctx){
+ if(!ctx||!ctx.line||ctx.stIdx==null||ctx.stIdx<0)return true;
+ const comps=metroDirComponents(dirNames);
+ if(!comps.length)return false;
+ const want=ctx.dir==="up"?-1:1;
+ /* 大江戸線は環状部で画面添字と進行方向が一致しない区間があるため
+    駅番号の循環順序で判定する（番号増加=画面down、減少=画面up。
+    環状部E01-E28は循環、支線E29-E38は通常の大小）。 */
+ if(/^E\d{2}$/.test(ctx.numbering||"")){
+  const n=parseInt(ctx.numbering.slice(1),10);
+  for(const c of comps){
+   const m=oedoStationNum(c);
+   if(m==null||m===n)continue;
+   let diff=m-n;
+   if(n<=28&&m<=28)diff=((diff+14)%28+28)%28-14;
+   if(diff!==0)return Math.sign(diff)===want;}
+  return false;}
+ const signs=[];
+ for(const c of comps){
+  const idx=genStationIdxByName(ctx.line,c);
+  if(idx!=null&&idx!==ctx.stIdx){signs.push(Math.sign(idx-ctx.stIdx));continue;}
+  if(idx===ctx.stIdx)continue;
+  const bs=metroBaseDirectionSign(c,ctx.stationName,ctx.line,ctx.stIdx);
+  if(bs!=null)signs.push(bs);}
+ if(!signs.length)return false;
+ if(signs.includes(want)&&!signs.includes(-want))return true;
+ if(signs.includes(-want)&&!signs.includes(want))return false;
+ return signs[0]===want;}
+function parseMetroTimetable(json,ctx){
  const out=[];
  for(const item of json?.timetable_items||[]){
   const dirNames=(item.line?.directions||[]).map(d=>d.name);
-  if(dirEndName&&!dirNames.some(n=>genNormName(n)===genNormName(dirEndName)
-      ||genNormName(dirEndName).startsWith(genNormName(n))))continue;
+  if(ctx&&!metroDirectionAdopt(dirNames,ctx))continue;
   const active=(item.timetables||[]).find(t=>t.active)||(item.timetables||[])[0];
   for(const op of active?.operations||[]){
-   out.push({time:String(op.time||"").slice(11,16),type:normalizeTypeName(op.type),
+   const time=String(op.time||"").slice(11,16);
+   if(!validClockTime(time))continue;
+   out.push({time,type:normalizeTypeName(op.type),
     dest:(op.destinations||[]).join("／").replace(/（[^）]*）/g,""),
     no:String(op.train_no||""),platform:"",fromName:op.departure?"__START__":""});}}
  return out;}
+/* 補完が終電まで網羅できているかの証明。
+   fullSource（全日時刻表）: 取得成功かつ方向が合って raw>0 で、未来分が
+   40本上限で切れていない場合のみ。未来分0本でも raw>0（全て過去＝終電後）
+   なら証明になるが、方向不一致・取得失敗で raw=0 の場合は証明にならない。
+   全日時刻表のはずなのに最終時刻が昼前で終わるものはパース破損として扱う。
+   次発型（上限limit本）: rawが上限未満、または翌朝分（4時境界の向こう側）
+   を含む場合のみ証明になる。 */
+function supplementProof(o){
+ const now=o.nowMin!=null?o.nowMin:jrNowMin();
+ const rawTimes=(o.rawTimes||[]).filter(validClockTime);
+ const hasNextDay=rawTimes.some(t=>{
+  const h=+t.slice(0,2);return h>=4&&h<=9&&genTimeMin(t)<now-120;});
+ if(o.nextTrainLimit){
+  return !!(o.fetchOk&&o.rawCount>0
+   &&(o.rawCount<o.nextTrainLimit||hasNextDay));}
+ if(!o.fullSource||!o.fetchOk||!o.rawCount)return false;
+ if(o.futureCount>40)return false;
+ const latest=rawTimes.length?Math.max(...rawTimes.map(t=>genTimeMin(t))):null;
+ if(latest!=null&&latest<12*60)return false;
+ return true;}
+function keiseiMainEkitanIdx(line,station){
+ /* 京成本線 ekitan コード 254-N の N は本線マスタ内の添字。
+    直通画面の添字（西馬込側の区間分ずれる）をそのまま使うと別駅を引く
+    （青砥: 画面24→谷津、正しくは8）。ownOffset で換算する。 */
+ const idx=line.stations.indexOf(station);
+ return idx-(line.ownOffset||0);}
 function parseTokyuTimetable(json){
  return (json?.timetable_trains||[]).map(x=>({
   time:String(x.departure_time||"").slice(0,5),
@@ -10171,9 +10335,10 @@ function parseHtmlTimetable(json,line,stationName){
  if(line)for(const st of line.stations||[])names.add(st[2]);
  for(const e of transferEntries())names.add(e.name);
  const sorted=[...names].sort((a,b)=>b.length-a.length);
- return (json?.entries||[]).map(e=>{
+ return (json?.entries||[]).filter(e=>validClockTime(e.time)).map(e=>{
   const raw=String(e.raw||"");
-  const type=(raw.match(/エアポート快特|アクセス特急|快速特急|通勤特急|快速急行|通勤急行|区間急行|エアポート急行|特急|急行|快速|準急|普通|各駅停車|各停/)||[])[0]||"普通";
+  const typeRaw=(raw.match(/エアポート快特|アクセス特急|ア特|快速特急|通勤特急|通特|快速急行|通勤急行|区間急行|区急|エアポート急行|スカイライナー|イブニングライナー|モーニングライナー|特急|急行|快速|準急|普通|各駅停車|各停|快特/)||[])[0]||"普通";
+  const type={"ア特":"アクセス特急","通特":"通勤特急","区急":"区間急行"}[typeRaw]||typeRaw;
   let dest="";
   /* 「10:24 普通 新横浜 10:30 普通 白金高輪…」形式では直後の行先トークンを取る
      （raw全体から最長駅名を拾うと次列車の行先を誤って拾う） */
@@ -10287,18 +10452,22 @@ async function fetchTimetableSupplement(op,line,station,dir){
  /* 駅時刻表まるごと（終電まで）が取れた場合だけ最終列車判定に使う。
     次発案内型（keihan/hanshin/jrcentral等）や取得失敗・対象外駅では
     exhaustive=false のままにし、推測で最終列車と出さない。 */
- let fullSource=false,fetchOk=false;
- const stIdx=line.stations.indexOf(station);
+ let fullSource=false,fetchOk=false,nextTrainLimit=0,rawCountOverride=null;
+ let stIdx=line.stations.indexOf(station);
+ if(stIdx<0)stIdx=line.stations.findIndex(x=>x[0]===station[0]
+  &&genNormName(x[2])===genNormName(stationName));
+ if(stIdx<0)stIdx=genStationIdxByName(line,stationName)??-1;
+ const metroCtx=numbering=>({line,stIdx,dir,stationName,numbering});
  const secOp=sectionOpFromLabel(station[4]);
  try{
   if(secOp&&secOp!==op&&(secOp==="metro"||secOp==="toei")){
    /* 直通区間の駅では区間会社の時刻表を使う（東武区間の曳舟に
       メトロ時刻表を引いて大井町行が混入するような取り違えを防ぐ） */
    const numbering=station[1]||station[0];
-   const endName=dir==="up"?line.stations[0][2]:line.stations[line.stations.length-1][2];
+   const json=await genFetchJson(
+    `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(numbering)}`);
    fullSource=true;fetchOk=true;
-   entries=parseMetroTimetable(await genFetchJson(
-    `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(numbering)}`),endName);
+   entries=parseMetroTimetable(json,metroCtx(numbering));
   }else if(secOp==="saitama"){
    /* 埼玉高速公式時刻表（s-rail.ekitan.com）。289-1=川口元郷…289-7=浦和美園、
       d1=赤羽岩淵方面（この画面のup）／d2=浦和美園方面（down） */
@@ -10330,10 +10499,10 @@ async function fetchTimetableSupplement(op,line,station,dir){
     `${API_BASE}/navitime/timetable/tx/${sid}/1/${dir==="up"?0:1}?target=${timetableTarget()}`));}
   }else if(op==="metro"||op==="toei"){
    const numbering=station[1]||station[0];
-   const endName=dir==="up"?line.stations[0][2]:line.stations[line.stations.length-1][2];
+   const json=await genFetchJson(
+    `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(numbering)}`);
    fullSource=true;fetchOk=true;
-   entries=parseMetroTimetable(await genFetchJson(
-    `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(numbering)}`),endName);
+   entries=parseMetroTimetable(json,metroCtx(numbering));
   }else if(op==="tokyu"){
    const direction=dir==="up"?"UP":"DOWN";
    fullSource=true;fetchOk=true;
@@ -10341,15 +10510,15 @@ async function fetchTimetableSupplement(op,line,station,dir){
     `${API_BASE}/tokyu/station_timetable/${encodeURIComponent(station[0])}?direction=${direction}`));
   }else if(op==="keisei"){
    if(/^A[0-9]{2}$/.test(station[1]||"")){
-    const endName=dir==="up"?line.stations[0][2]:line.stations[line.stations.length-1][2];
+    const json=await genFetchJson(
+     `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(station[1])}`);
     fullSource=true;fetchOk=true;
-    entries=parseMetroTimetable(await genFetchJson(
-     `${API_BASE}/metro/timetable?numbering=${encodeURIComponent(station[1])}`),endName);
+    entries=parseMetroTimetable(json,metroCtx(station[1]));
    }else if(line.id==="main"){
-    const idx=line.stations.indexOf(station);
-    fullSource=true;fetchOk=true;
+    const idx=keiseiMainEkitanIdx(line,station);
+    if(idx>=0){fullSource=true;fetchOk=true;
     entries=parseHtmlTimetable(await genFetchJson(
-     `${API_BASE}/keisei/timetable/254-${idx}/${dir==="up"?"d1":"d2"}?dw=${timetableDw()}`),line,stationName);
+     `${API_BASE}/keisei/timetable/254-${idx}/${dir==="up"?"d1":"d2"}?dw=${timetableDw()}`),line,stationName);}
    }else if(line.id==="access"){
     const known={"京成高砂":"682-0","新鎌ケ谷":"682-2","成田湯川":"682-5","空港第2ビル":"682-6","成田空港":"682-7"};
     const code=known[stationName];
@@ -10371,19 +10540,33 @@ async function fetchTimetableSupplement(op,line,station,dir){
    entries=parseHtmlTimetable(await genFetchJson(
     `${API_BASE}/yokohama/timetable/${code}/${d}?dw=${timetableDw()}`),line,stationName);
   }else if(op==="keihan"){
+   /* 京阪 startTimeList は全日ダイヤ。99:99（通過・信号場時刻）と
+      寝屋川信号場行は除く（Worker側でも除外するが二重に守る） */
    const d=await genFetchJson(
     `${API_BASE}/keihan/departures?station=${encodeURIComponent(station[1])}`);
+   if(Array.isArray(d.departures)){fullSource=true;fetchOk=true;}
    entries=(d.departures||[]).filter(e=>e.up===(dir==="up"))
+    .filter(e=>validClockTime(e.time)&&!/信号場$/.test(e.dest||""))
     .map(e=>({time:e.time,type:e.type||"",dest:e.dest,no:e.no||"",wdf:e.wdf||"",platform:"",
      destNum:e.destNum||"",destNumScope:e.destNum?"keihan":"",fromName:""}));
   }else if(op==="jrhokkaido"){
+   /* JR北海道 全線区ダイヤ（当日分まるごと） */
    const d=await genFetchJson(
     `${API_BASE}/jrhokkaido/departures?station=${encodeURIComponent(station[0])}`);
+   if(Array.isArray(d.departures)){fullSource=true;fetchOk=true;}
    for(const e of d.departures||[]){
-    const destIdx=line.stations.findIndex(s2=>String(s2[0])===String(e.destKey));
-    const stIdx2=line.stations.indexOf(station);
-    if(destIdx>=0&&(dir==="up"?destIdx>=stIdx2:destIdx<=stIdx2))continue;
+    if(!validClockTime(e.time))continue;
+    /* 方向は行先が画面外でも、その先の停車駅列（afterKeys）で最初に
+       画面に現れる駅で判定する。証明できない列車は入れず、
+       その場合は網羅証明を立てない */
+    let dirIdx=null;
+    for(const k of [...(e.afterKeys||[]),e.destKey]){
+     const i=line.stations.findIndex(s2=>String(s2[0])===String(k));
+     if(i>=0&&i!==stIdx){dirIdx=i;break;}}
+    if(dirIdx==null){fullSource=false;continue;}
+    if(dir==="up"?dirIdx>stIdx:dirIdx<stIdx)continue;
     entries.push({time:e.time,type:e.type||"",dest:JRH_EKI_NAMES[e.destKey]||"",
+     nickname:e.nickname||"",
      no:e.no||"",senku:e.senku||"",cars:e.cars||null,platform:"",fromName:e.start?"__START__":""});}
   }else if(op==="jrcentral"&&line.id==="shinkansen"){
    const code=String(station[0]).replace(/^sk/,"");
@@ -10404,6 +10587,8 @@ async function fetchTimetableSupplement(op,line,station,dir){
       ?(line.stations.indexOf(station)<=line.stations.findIndex(s2=>s2[2]==="豊橋")?"050010":"050020"):"")
     :line.id;
    const d=depLine?await genFetchJson(`${API_BASE}/jrcentral/departures?station=${encodeURIComponent(stationName)}&line=${encodeURIComponent(depLine)}&dir=${dir}`):{departures:[]};
+   /* JR東海在来線ダイヤは全日分。区間線区が引けない駅では立てない */
+   if(depLine&&Array.isArray(d.departures)){fullSource=true;fetchOk=true;}
    const seen=new Set();
    for(const e of d.departures||[]){
     const k=e.time+"|"+e.no+"|"+e.dest;
@@ -10413,17 +10598,28 @@ async function fetchTimetableSupplement(op,line,station,dir){
      dest:dm?jrCentralDest(dm[1],"他",e.nickname):e.dest,no:e.no||"",key:e.key||"",
      platform:"",fromName:e.fromName||""});}
   }else if(op==="jrshikoku"){
+   /* JR四国 全列車ダイヤ。方向は次駅が画面外でも、その先の停車駅列
+      （after）で最初に画面に現れる駅、無ければ行先の画面内位置で判定する。
+      どちらでも証明できない列車は入れず、その場合は網羅証明を立てない */
    const d=await genFetchJson(`${API_BASE}/jrshikoku/departures?station=${encodeURIComponent(stationName)}`);
-   const stIdx2=line.stations.indexOf(station);
+   if(Array.isArray(d.departures)){fullSource=true;fetchOk=true;}
    for(const e of d.departures||[]){
-    const nextIdx=line.stations.findIndex(s2=>s2[2]===e.next);
-    if(nextIdx>=0&&(dir==="up"?nextIdx>=stIdx2:nextIdx<=stIdx2))continue;
-    if(nextIdx<0)continue;
+    if(!validClockTime(e.time))continue;
+    let dirIdx=null;
+    for(const nm of [e.next,...(e.after||[])]){
+     const i=line.stations.findIndex(s2=>s2[2]===nm);
+     if(i>=0&&i!==stIdx){dirIdx=i;break;}}
+    if(dirIdx==null){
+     const di=line.stations.findIndex(s2=>s2[2]===e.dest);
+     if(di>=0&&di!==stIdx)dirIdx=di;}
+    if(dirIdx==null){fullSource=false;continue;}
+    if(dir==="up"?dirIdx>stIdx:dirIdx<stIdx)continue;
     entries.push({time:e.time,type:"",dest:e.dest,no:e.no||"",
      platform:"",fromName:e.fromName||""});}
   }else if(op==="hankyu"){
+   /* 阪急 station timetable は次発案内型（全日分ではない）ため
+      fullSource は立てない（誤って最終列車と出さない） */
    if(/^\d+$/.test(station[0])){
-    fullSource=true;
     const sd=await genFetchJson(`${API_BASE}/hankyu/station/${station[0]}`);
     const stIdx=line.stations.indexOf(station);
     for(const l of sd.station?.lines||[]){
@@ -10444,12 +10640,14 @@ async function fetchTimetableSupplement(op,line,station,dir){
   }else if(op==="hanshin"){
    const code=String(station[0]).padStart(3,"0");
    const d=await genFetchJson(`${API_BASE}/hanshin/ikisaki/${code}`);
+   nextTrainLimit=4;fetchOk=!!d.forinf;
    let fi=dir==="up"?0:1;
    if(line.id==="namba"&&(station[2]==="尼崎"||station[2]==="大物"))
     fi=dir==="up"?2:(station[2]==="尼崎"?1:3);
    if(line.id==="mukogawa"&&station[2]==="武庫川")fi=dir==="up"?2:3;
+   rawCountOverride=(d.forinf?.[fi]?.trninf||[]).length;
    for(const e of d.forinf?.[fi]?.trninf||[]){
-    if(!e.tim)continue;
+    if(!validClockTime(e.tim))continue;
     const hd=HANSHIN_DEST[String(e.bnd)]||["","",""];
     entries.push({time:e.tim,type:HANSHIN_KIND_NAMES[String(e.typ)]||"",
      dest:hd[0],destNum:hd[1]||"",destNumScope:hd[2]||"",no:"",
@@ -10461,6 +10659,8 @@ async function fetchTimetableSupplement(op,line,station,dir){
    const ct=[now.getUTCHours(),now.getUTCMinutes(),now.getUTCSeconds()]
     .map(x=>String(x).padStart(2,"0")).join(":");
    const d=await genFetchJson(`${API_BASE}/nankai/diagram/station?dia_kind=${diaKind}&interface_no=${iface}&station_id=${encodeURIComponent(station[0])}&current_time=${ct}`);
+   nextTrainLimit=3;fetchOk=Array.isArray(d[dir]);
+   rawCountOverride=(d[dir]||[]).length;
    for(const e of d[dir]||[]){
     if(e.stop_or_pass!=="停車"||!e.departure_time)continue;
     const ndest=String(e.arrival_station_name||"").replace(/ヶ/g,"ケ")
@@ -10491,9 +10691,11 @@ async function fetchTimetableSupplement(op,line,station,dir){
    const hit=known[stationName];
    if(hit){fullSource=true;fetchOk=true;
     entries=parseHtmlTimetable(await genFetchJson(
-    `${API_BASE}/tobu/timetable?linkId=${hit[0]}&nodeId=${hit[1]}&updown=${dir==="up"?0:1}`),line,stationName);}
+    `${API_BASE}/tobu/timetable?linkId=${hit[0]}&nodeId=${hit[1]}&updown=${dir==="up"?0:1}&dw=${timetableDw()}`),line,stationName);}
   }
  }catch(e){entries=[];fetchOk=false;}
+ const rawEntriesCount=entries.length;
+ const rawEntryTimes=entries.map(e=>e.time);
  for(const e of entries)e.srcOp=secOp&&secOp!==op?secOp:op;
  const futureEntries=futureTimetableEntries(entries,stationName)
   .filter(e=>supplementEntryValid(op,line,station,stIdx,dir,e));
@@ -10506,8 +10708,12 @@ async function fetchTimetableSupplement(op,line,station,dir){
   .filter(e=>supplementEntryValid(op,line,station,stIdx,dir,e));
  entries=futureEntries.slice(0,40);
  entries.past=pastEntries;
- /* 今後の列車が40本以内＝駅時刻表の終電まで見えている場合だけ網羅扱い */
- entries.exhaustive=!!(fullSource&&fetchOk&&futureEntries.length<=40);
+ /* 網羅証明: supplementProof 参照。方向不一致・取得失敗・パース破損で
+    未来分0本の場合は exhaustive にしない（終電後0本と区別する） */
+ entries.exhaustive=supplementProof({fullSource,fetchOk,nextTrainLimit,
+  rawCount:rawCountOverride!=null?rawCountOverride:(rawEntriesCount),
+  futureCount:futureEntries.length,
+  rawTimes:rawEntryTimes});
  timetableSupplementCache.set(cacheKey,entries);
  return entries;}
 
@@ -10722,12 +10928,22 @@ async function renderGenDepart(op,keepScroll=true){
  const stIdx=line.stations.indexOf(station);
  const token=[op,st.sel.line,st.sel.station,st.sel.dir,st.updated].join("|");
  let list=genApproaching(op,line,stIdx,st.sel.dir);
- /* 西武: 駅発車案内APIで未出発列車を補完し40本に近づける */
+ let seibuExhaustive=false;
+ /* 西武: 駅発車案内API（次発型・上限4本）で未出発列車を補完する。
+    rawが4本未満、または翌朝分を含む場合だけ終電まで網羅とみなす */
  if(op==="seibu"&&list.length<40){
   try{
    const d=await genFetchJson(
     `https://train.seibuapp.jp/trainfo-api/ti/v1.0/stations/${encodeURIComponent(station[0])}/departures?lineId=${encodeURIComponent(line.id)}`);
    const wantDir=st.sel.dir;
+   const rawSeibu=(d.departure||[]).filter(dep=>dep.direction===wantDir)
+    .flatMap(dep=>dep.detail||[])
+    .filter(x=>x.trainNo||x.departureTime);
+   seibuExhaustive=supplementProof({fetchOk:true,nextTrainLimit:4,
+    rawCount:rawSeibu.length,
+    rawTimes:rawSeibu.map(x=>{
+     const tm=String(x.departureTime||"").trim().padStart(4,"0");
+     return tm.slice(0,2)+":"+tm.slice(2);})});
    const have=new Set(list.map(x=>normTrainNo(op,x.t.no)).filter(Boolean));
    const liveSeibu=list.filter(x=>!x.t._supplement);
    const usedSeibu=new Set();
@@ -10885,8 +11101,8 @@ async function renderGenDepart(op,keepScroll=true){
  /* 行き先別最終列車: 駅時刻表で終電まで網羅でき、表示が40本で
     切れていない場合だけ判定する（それ以外は推測表示しない）。
     停車・通過は保持パターンと取得済み停車駅で確定できる場合のみ使う。 */
- listExhaustive=!!entries.exhaustive;
- if(entries.exhaustive&&list.length&&list.length<40){
+ listExhaustive=!!entries.exhaustive||seibuExhaustive;
+ if(listExhaustive&&list.length&&list.length<40){
   await Promise.all(list.map(x=>genLoadStops(op,x.t,line).catch(()=>null)));
   if(operator!==op||token!==[op,st.sel.line,st.sel.station,st.sel.dir,st.updated].join("|"))return;
   const flags=finalTrainFlags(list.map(x=>({dest:x.t.dest,
@@ -11336,7 +11552,7 @@ window.__trainApp={
   operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,typeNameHtml,typeChipHtml,jrTypeStyle,sotetsuTypeStyle,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
-  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,
+  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,
   genStopsSummary:(op)=>{const st=genEnsure(op);const by={};
    for(const t of st.trains){const k=(t.originOp||op)+"/"+(t.stopsLoader?"stops":"nostops");
     by[k]=(by[k]||0)+1;}
