@@ -4352,7 +4352,14 @@ function renderMore(keepScroll=true){
   伊丹市営バス、宇部市営バス、伊予鉄バス、三重交通、大阪シティバス、
   両備バス・岡電バス・中鉄バス、茨城交通、南部バス、福島交通、
   南海バス、和歌山バス、中国バス・鞆鉄バス、越後交通、
-  産交バス・熊本都市バス・熊本バス・熊本電鉄バス、岩手県北バスです。
+  産交バス・熊本都市バス・熊本バス・熊本電鉄バス、岩手県北バス、
+  神姫バス、神戸市バス（神姫バス・山陽バスとの共同運行便を含みます）、
+  京成バス東京、琉球バス交通・沖縄バス・那覇バス・東陽バス、
+  秋田中央交通、大分交通・大分バス・亀の井バス、京成バス千葉ウエスト、
+  茨城急行自動車、岐阜バス、
+  京阪バス・京阪京都交通・京都京阪バス・江若交通です。
+  神戸市バスは公式配信が当サイトのサーバーからの接続を遮断しているため、
+  現在は検索・接近とも表示できません（遮断が解ければそのまま表示されます）。
   バス接近情報は各社の公式バスロケーション（公式バスナビ／
   Bus-Vision等）を利用しています。
   函館市電の位置情報は
@@ -4614,6 +4621,51 @@ const BUS_COMPANIES=[
  {id:"iwatekenpokubus",name:"岩手県北バス",short:"岩手県北",color:"#009944",needsTo:true,
   stopsUrl:q=>API_BASE+"/bus/iwatekenpokubus/stops?q="+encodeURIComponent(q),
   approachUrl:(s,to)=>API_BASE+"/bus/iwatekenpokubus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ /* 2026-12-30追加収録: 神姫バス（神姫バスNavi）・神戸市バス
+    （神戸市交通局バスロケーション、神姫・山陽共同運行便含む） */
+ {id:"shinkibus",name:"神姫バス",short:"神姫",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/shinkibus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/shinkibus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"kobecitybus",name:"神戸市バス",short:"神戸市営",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/kobecitybus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/kobecitybus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ /* 2026-12-30追加収録: 京成バス東京（WGP系）、mobustation系5件
+    （沖縄・秋田中央交通・大分・京成バス千葉ウエスト・茨城急行自動車）、
+    岐阜バス、京阪グループバス */
+ {id:"keiseitownbus",name:"京成バス東京",short:"京成東京",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/keiseitownbus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/keiseitownbus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"okinawabus",name:"琉球バス交通・沖縄バス・那覇バス・東陽バス",short:"沖縄共同",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/okinawabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/okinawabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"akitabus",name:"秋田中央交通",short:"秋田中央",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/akitabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/akitabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"oitabus",name:"大分交通・大分バス・亀の井バス",short:"大分共同",color:"#f39800",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/oitabus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/oitabus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"keiseichibawest",name:"京成バス千葉ウエスト",short:"京成千葉",color:"#00418e",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/keiseichibawest/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/keiseichibawest/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"ibakyubus",name:"茨城急行自動車",short:"茨城急行",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/ibakyubus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/ibakyubus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"gifubus",name:"岐阜バス",short:"岐阜",color:"#e60012",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/gifubus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/gifubus/approach?from="+
+   encodeURIComponent(s)+"&to="+encodeURIComponent(to)},
+ {id:"keihanbus",name:"京阪バス・京阪京都交通・京都京阪バス・江若交通",short:"京阪共同",color:"#009944",needsTo:true,
+  stopsUrl:q=>API_BASE+"/bus/keihanbus/stops?q="+encodeURIComponent(q),
+  approachUrl:(s,to)=>API_BASE+"/bus/keihanbus/approach?from="+
    encodeURIComponent(s)+"&to="+encodeURIComponent(to)}];
 /* 会社名はバッジ等では4文字までの短縮名で出す（正式名はtitle属性）。
    接近情報の会社名文字列（共同運行便など）も名前照合で短縮する。 */
@@ -4628,7 +4680,11 @@ function busCompanyShort(idOrName){
  const alias={"西東京バス":"西東京","京成トランジットバス":"京成Ｔ",
   "神奈川中央交通":"神奈中","国際興業":"国際興業",
   "一畑バス":"一畑","松江市営バス":"松江市営",
-  "両備バス":"両備","岡電バス":"岡電","中鉄バス":"中鉄"};
+  "両備バス":"両備","岡電バス":"岡電","中鉄バス":"中鉄",
+  "神姫バス株式会社":"神姫","神戸市交通局":"神戸市営","山陽バス":"山陽",
+  "琉球バス交通":"琉球","那覇バス":"那覇","東陽バス":"東陽",
+  "大分交通":"大分交通","亀の井バス":"亀の井",
+  "京阪京都交通":"京阪京都","京都京阪バス":"京都京阪","江若交通":"江若"};
  if(alias[name])return alias[name];
  const stripped=name.replace(/^(株式会社|有限会社)/,"")
   .replace(/(バス|交通|自動車)$/,"");

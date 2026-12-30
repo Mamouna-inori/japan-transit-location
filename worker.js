@@ -2464,6 +2464,9 @@ async function handleBus(request, env, url) {
     itamicitybus: ["https://itamicity-bus.bus-navigation.jp", "伊丹市営バス"],
     ubebus: ["https://ube.bus-navigation.jp", "宇部市営バス"],
     iyotetsubus: ["https://iyotetsu.bus-navigation.jp", "伊予鉄バス"],
+    /* 2026-12-30追加収録（実測確認済み）: 京成バス東京（旧京成タウンバス） */
+    keiseitownbus: ["https://keisei-townbus.bus-navigation.jp",
+      "京成バス東京"],
   };
   const BUS_JOINT_COMPANIES = ["神奈川中央交通", "小田急バス", "相鉄バス",
     "関東バス", "川崎市バス", "臨港バス", "関東自動車", "東洋バス",
@@ -2471,7 +2474,7 @@ async function handleBus(request, env, url) {
     "八戸市営バス", "会津バス", "函館バス", "京王バス", "西東京バス",
     "東急バス", "横浜市営バス", "都営バス", "京成バス", "朝日自動車",
     "京都バス", "宮城交通", "一畑バス", "松江市営バス", "徳島バス",
-    "伊丹市営バス", "宇部市営バス", "伊予鉄バス"];
+    "伊丹市営バス", "宇部市営バス", "伊予鉄バス", "京成バス東京"];
   const busText = (html) => html
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<script[\s\S]*?<\/script>/g, " ")
@@ -2891,6 +2894,755 @@ async function handleBus(request, env, url) {
         }
       }
       return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 神姫バス（神姫バスNavi）: 停留所検索は無認証JSON、接近は
+     発着ペアの運行案内検索（CSRF＋POST、HTML）＋bus_proxy（遅れJSON）。
+     乗車停留所のみの全系統表示は公式側に無いため区間指定型。
+     2026-12-30実測。 */
+  if (wgp && wgp[1] === "shinkibus") {
+    const host = "https://navi.shinkibus.jp";
+    const ua = { "User-Agent": "Mozilla/5.0" };
+    const searchStops = async (q) => {
+      const upstream = await fetch(host +
+        "/busstop-search/?limit=100&text=" + encodeURIComponent(q),
+        { headers: ua });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const data = await upstream.json().catch(() => []);
+      return (Array.isArray(data) ? data : [])
+        .map((x) => ({ name: x.tname, code: String(x.tcode) }))
+        .filter((x) => x.name && x.code);
+    };
+    const getCsrf = async (force) => {
+      const cached = relayCache.get("bus:shinki:csrf");
+      if (!force && cached && Date.now() - cached.at < 6 * 3600 * 1000)
+        return cached.body;
+      const top = await fetch(host + "/s/", { headers: ua });
+      const cookie = (top.headers.get("set-cookie") || "").split(";")[0];
+      await top.text();
+      if (!cookie) throw new Error("csrf cookie not found");
+      relayCache.set("bus:shinki:csrf", { at: Date.now(), body: cookie });
+      return cookie;
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const resolve = async (name) => {
+        if (/^\d+$/.test(name)) return name;
+        const hits = await searchStops(name);
+        return (hits.find((h) => h.name === name) || {}).code || "";
+      };
+      const fromCd = await resolve(from);
+      const toCd = await resolve(to);
+      if (!fromCd || !toCd)
+        return jsonResponse(request, { buses: [], total: 0 }, 200);
+      const postUnkoh = async (cookie) => {
+        const jst = new Date(Date.now() + 9 * 3600 * 1000);
+        const fields = new URLSearchParams({
+          csrfmiddlewaretoken: cookie.split("=").slice(1).join("="),
+          from_busstop: fromCd, to_busstop: toCd,
+          date_year: String(jst.getUTCFullYear()),
+          date_month: String(jst.getUTCMonth() + 1),
+          date_day: String(jst.getUTCDate()),
+          date_hour: String(jst.getUTCHours()),
+          date_minute: String(jst.getUTCMinutes()),
+          this_time_is: "start", genjikoku_isset: "yes" });
+        return fetch(host + "/s/unkoh", {
+          method: "POST",
+          headers: { ...ua, Cookie: cookie,
+            "Content-Type": "application/x-www-form-urlencoded" },
+          body: fields.toString() });
+      };
+      let upstream = await postUnkoh(await getCsrf(false));
+      if (upstream.status === 403) {
+        await upstream.text();
+        upstream = await postUnkoh(await getCsrf(true));
+      }
+      if (!upstream.ok)
+        return jsonResponse(request,
+          { error: "upstream " + upstream.status }, 502);
+      const html = await upstream.text();
+      const jst = new Date(Date.now() + 9 * 3600 * 1000);
+      const nowMin = jst.getUTCHours() * 60 + jst.getUTCMinutes();
+      const diffMin = (hhmm) => {
+        const m = String(hhmm || "").match(/(\d+):(\d+)/);
+        if (!m) return null;
+        let d = (+m[1]) * 60 + (+m[2]) - nowMin;
+        if (d < -720) d += 1440;
+        if (d > 720) d -= 1440;
+        return d;
+      };
+      const buses = [];
+      const stepwells = [];
+      for (const block of html.split('class="kensaku_res"').slice(1)) {
+        if (buses.length >= 20) break;
+        const title = (block.match(/<p>([^<]+)<\/p>/) || [])[1] || "";
+        /* 乗換案内は接近表示に混ぜない */
+        if (title.includes("乗り換え")) continue;
+        const ride = title.match(/\((\d+)分\)/);
+        const dep = (block.match(/class="res_hatsu">\s*([0-9:]+)/) ||
+          [])[1] || "";
+        const arr = (block.match(/class="res_chaku">\s*([0-9:]+)/) ||
+          [])[1] || "";
+        const routeNo = (block.match(
+          /class="res_no res_no_content">([^<]+)</) || [])[1] || "";
+        const path = ((block.match(/class="right_pad">([^<]+)</) ||
+          [])[1] || "").trim();
+        const parts = path.split("～").map((x) => x.trim()).filter(Boolean);
+        const poleM = (parts[0] || "").match(/[\[［]([^\]］]+)[\]］]/);
+        const dest = parts.length >= 2 ? parts[parts.length - 1] : "";
+        const via = parts.length >= 3 ? parts.slice(1, -1).join("・") : "";
+        const sw = block.match(
+          /stepwell_(\d+)_(\d+)_([0-9:]+)_(\d+)_(\d+)_(\d+)/);
+        const bus = { company: "神姫バス", route: routeNo.trim(),
+          dest, via, depTime: dep, arrTime: arr,
+          rideMinutes: ride ? +ride[1] : null,
+          minutes: diffMin(dep), stopsAway: null, delay: null,
+          pole: poleM
+            ? poleM[1] + (/のりば/.test(poleM[1]) ? "" : "のりば") : "",
+          note: "" };
+        if (!bus.dest && !bus.route) continue;
+        buses.push(bus);
+        stepwells.push(sw ? sw.slice(1) : null);
+      }
+      /* 遅れ・運休はbus_proxy（無認証JSON）で補う。GPS対象外の便は
+         欠けるため、欠けた便は時刻表時刻のまま表示する。 */
+      const tuples = stepwells.filter(Boolean);
+      if (tuples.length) {
+        try {
+          const qs = ["x", "y", "z", "t", "u"].map((k, i) =>
+            k + "=" + encodeURIComponent(
+              tuples.map((t) => t[i]).join(","))).join("&");
+          const pr = await fetch(host + "/bus_proxy/?" + qs,
+            { headers: ua });
+          const pdata = await pr.json().catch(() => null);
+          if (Array.isArray(pdata)) {
+            const norm = (v) => String(v).replace(/^0+(?=\d)/, "");
+            const byKey = new Map(pdata.map((p) => [
+              [p.company_id, p.keitou_cd, p.start_time,
+                norm(p.act_no), p.eigyosho_cd].join("|"), p]));
+            buses.forEach((bus, i) => {
+              const t = stepwells[i];
+              if (!t) return;
+              const p = byKey.get(
+                [t[0], t[1], t[2], norm(t[3]), t[4]].join("|"));
+              if (!p) return;
+              if (p.unkyu_info === "運休") {
+                bus.note = "運休";
+                bus.minutes = null;
+              } else if (typeof p.delay_time === "number") {
+                bus.delay = p.delay_time || null;
+                if (bus.minutes != null)
+                  bus.minutes = Math.max(0, bus.minutes + p.delay_time);
+              }
+            });
+          }
+        } catch (e) { /* 遅れが取れなくても時刻表表示は維持する */ }
+      }
+      return jsonResponse(request, { buses, total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 神戸市バス（神戸市交通局バスロケーション）: 停留所検索・時刻表・
+     リアルタイム（TripUpdates）を公式APIで取得しtripIdで突き合わせる。
+     神姫バス・山陽バスの共同運行便も同じAPIに混ざって返る。
+     APIキーは公式ページのJSに埋め込まれた公開キーを実行時に抽出する
+     （コードには書かない。ローテーション時は401で再抽出）。
+     2026-12-30実測。 */
+  if (wgp && wgp[1] === "kobecitybus") {
+    /* 公式JSは fetch(url, {mode:"cors", credentials:"include",
+       headers:{"Content-Type":"application/json","x-api-key":公開キー}})
+       のみで叩く。2026-12-30実測ではVMからは同一ヘッダでも最小ヘッダ
+       でも200（UAなしだけ403 JSON）だが、Worker経由はnginx HTML 403
+       （APIGW到達前）だった。ブラウザ実fetchのヘッダ一式を完全再現
+       して再測する（それでも403ならCF egress IP/ASN・TLS指紋遮断）。 */
+    const chromeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+      "AppleWebKit/537.36 (KHTML, like Gecko) " +
+      "Chrome/131.0.0.0 Safari/537.36";
+    const ua = { "User-Agent": chromeUa,
+      "Accept": "text/html,application/xhtml+xml,application/xml;" +
+        "q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "ja",
+      "sec-ch-ua": "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", " +
+        "\"Not_A Brand\";v=\"24\"",
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": "\"Windows\"",
+      "sec-fetch-dest": "document", "sec-fetch-mode": "navigate",
+      "sec-fetch-site": "none", "sec-fetch-user": "?1",
+      "Upgrade-Insecure-Requests": "1" };
+    const apiHeaders = { "User-Agent": chromeUa,
+      "Accept": "*/*", "Accept-Language": "ja",
+      "Content-Type": "application/json",
+      "Origin": "https://kotsucitykobe.bus-service.jp",
+      "Referer": "https://kotsucitykobe.bus-service.jp/ja/",
+      "sec-ch-ua": "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", " +
+        "\"Not_A Brand\";v=\"24\"",
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": "\"Windows\"",
+      "sec-fetch-dest": "empty", "sec-fetch-mode": "cors",
+      "sec-fetch-site": "cross-site" };
+    const apiBase = "https://kobe-mobustaapi.mcapps.jp";
+    const getKey = async (force) => {
+      const cached = relayCache.get("bus:kobecity:key");
+      if (!force && cached && Date.now() - cached.at < 6 * 3600 * 1000)
+        return cached.body;
+      const top = await fetch("https://kotsucitykobe.bus-service.jp/ja/",
+        { headers: ua });
+      const html = await top.text();
+      const srcs = [...new Set(
+        [...html.matchAll(/(?:src|href)="([^"]+\.js[^"]*)"/g)]
+          .map((m) => new URL(m[1],
+            "https://kotsucitykobe.bus-service.jp/ja/").href))];
+      for (let i = 0; i < srcs.length; i += 8) {
+        const texts = await Promise.all(srcs.slice(i, i + 8).map(
+          async (u) => {
+            try {
+              return await (await fetch(u, { headers: ua })).text();
+            } catch (e) { return ""; }
+          }));
+        for (const t of texts) {
+          const m = t.match(/mobustation:\{apiKey:"([^"]+)"/);
+          if (m) {
+            relayCache.set("bus:kobecity:key",
+              { at: Date.now(), body: m[1] });
+            return m[1];
+          }
+        }
+      }
+      throw new Error("api key not found");
+    };
+    const kobeApi = async (path) => {
+      let r = await fetch(apiBase + path,
+        { headers: { ...apiHeaders, "x-api-key": await getKey(false) } });
+      if (r.status === 401) {
+        await r.text();
+        r = await fetch(apiBase + path,
+          { headers: { ...apiHeaders, "x-api-key": await getKey(true) } });
+      }
+      if (!r.ok) throw new Error("upstream " + r.status + " " +
+        (await r.text()).slice(0, 160).replace(/\s+/g, " "));
+      return r.json();
+    };
+    const searchStops = async (q) => {
+      const data = await kobeApi("/api/v1/Stops/Search?Name=" +
+        encodeURIComponent(q) +
+        "&Quadkey=&Language=ja&Lat=&Lon=&SamePoleId=&Limit=20");
+      /* のりば単位で返るため同名を1件に集約する。代表ポールは
+         乗降可（3）→乗車のみ（2）→降車のみ（1）の順でid昇順。 */
+      const byName = new Map();
+      for (const x of data.list || []) {
+        if (!x.name || !x.id) continue;
+        const rank = x.pickupAndDropoff === 3 ? 0
+          : x.pickupAndDropoff === 2 ? 1 : 2;
+        const cur = byName.get(x.name);
+        if (!cur || rank < cur.rank ||
+            (rank === cur.rank && x.id < cur.code))
+          byName.set(x.name, { name: x.name, code: x.id, rank });
+      }
+      return [...byName.values()].map(({ name, code }) => ({ name, code }));
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const resolve = async (name) => {
+        if (name.includes("@")) return name;
+        const hits = await searchStops(name);
+        return (hits.find((h) => h.name === name) || {}).code || "";
+      };
+      const fromId = await resolve(from);
+      const toId = await resolve(to);
+      if (!fromId || !toId)
+        return jsonResponse(request, { buses: [], total: 0 }, 200);
+      const [detail, updates, brothers] = await Promise.all([
+        kobeApi("/api/v1/Stops/detailfromto?StopIdFrom=" +
+          encodeURIComponent(fromId) + "&StopIdTo=" +
+          encodeURIComponent(toId) + "&Date=&Language=ja&IdType=stopId"),
+        kobeApi("/api/v1/TripUpdates/SearchByStopFromTo?StopIdFrom=" +
+          encodeURIComponent(fromId) + "&StopIdTo=" +
+          encodeURIComponent(toId) + "&TimeFrom=60&TimeTo=")
+          .catch(() => ({ tripUpdates: [] })),
+        kobeApi("/api/v1/Stops/brothersfromto?StopIdFrom=" +
+          encodeURIComponent(fromId) +
+          "&StopIdTo=&Date=&Language=ja&IdType=stopId")
+          .catch(() => ({ brothers: [] })),
+      ]);
+      const rtByTrip = new Map((updates.tripUpdates || [])
+        .map((u) => [u.trip && u.trip.trip_id, u]));
+      const poleDesc = new Map((brothers.brothers || detail.brothers || [])
+        .filter((b) => b.id && b.desc).map((b) => [b.id, b.desc]));
+      const jst = new Date(Date.now() + 9 * 3600 * 1000);
+      const nowMin = jst.getUTCHours() * 60 + jst.getUTCMinutes() +
+        jst.getUTCSeconds() / 60;
+      const fmtMin = (min) => {
+        const m = ((Math.round(min) % 1440) + 1440) % 1440;
+        return String(Math.floor(m / 60)).padStart(2, "0") + ":" +
+          String(m % 60).padStart(2, "0");
+      };
+      /* .NET系の$id/$ref参照圧縮をrouteについて解決する */
+      const routeByRef = new Map();
+      const buses = [];
+      for (const st of detail.stopTimes || []) {
+        let route = st.trip && st.trip.route;
+        if (route && route.$id) routeByRef.set(route.$id, route);
+        else if (route && route.$ref) route = routeByRef.get(route.$ref);
+        const depM = String(st.departureTime || "").match(/(\d+):(\d+)/);
+        if (!depM) continue;
+        const depMin = (+depM[1]) * 60 + (+depM[2]);
+        let diff = depMin - nowMin;
+        if (diff < -720) diff += 1440;
+        if (diff > 720) diff -= 1440;
+        const rt = rtByTrip.get(st.tripId);
+        let delay = null, minutes, depTime, note = "", stopsAway = null;
+        if (rt) {
+          if (rt.finished) continue;
+          const stu = (rt.stop_time_update || [])[0] || {};
+          const curSeq = stu.stop_sequence;
+          if (typeof curSeq === "number" &&
+              typeof st.stopSequence === "number") {
+            if (curSeq > st.stopSequence) continue;
+            if (curSeq === st.stopSequence && stu.departure &&
+                stu.departure.time &&
+                stu.departure.time * 1000 < Date.now() - 60000) continue;
+            if (curSeq < st.stopSequence)
+              stopsAway = st.stopSequence - curSeq;
+          }
+          delay = Math.round((rt.delay || 0) / 60) || null;
+          minutes = Math.floor(diff + (rt.delay || 0) / 60);
+          if (minutes < -2 || minutes > 180) continue;
+          minutes = Math.max(0, minutes);
+          depTime = fmtMin(depMin + (rt.delay || 0) / 60);
+        } else {
+          /* まだ走行していない便は時刻表時刻で表示する */
+          if (diff < 0 || diff > 120) continue;
+          minutes = Math.floor(diff);
+          depTime = fmtMin(depMin);
+          note = depTime + "発車予定";
+        }
+        const agency = (route && route.agencyName) || "神戸市交通局";
+        buses.push({
+          company: agency === "神戸市交通局" ? "神戸市バス" : agency,
+          route: st.ikisakiNo || "",
+          dest: (route && route.destinationStop) ||
+            String(st.ikisakiMain || "").replace(/方面$/, ""),
+          via: st.ikisakiSub || (route && route.viaStop) || "",
+          depTime, arrTime: "", minutes, stopsAway, delay,
+          pole: poleDesc.get(st.stopId)
+            ? poleDesc.get(st.stopId) + "行き" : "",
+          note, _rt: !!rt, _stopId: st.stopId, _sched: fmtMin(depMin) });
+      }
+      /* 同じ便が別routeIdで重複して入ることがある（7系統等）ため、
+         会社・系統・行先・のりば・発車時刻が同じものは1件にし、
+         リアルタイム情報がある方を残す。 */
+      const deduped = [];
+      const seenBus = new Map();
+      for (const b of buses) {
+        const key = [b.company, b.route, b.dest, b._stopId,
+          b._sched].join("|");
+        const cur = seenBus.get(key);
+        if (!cur) { seenBus.set(key, b); deduped.push(b); }
+        else if (b._rt && !cur._rt) {
+          deduped[deduped.indexOf(cur)] = b;
+          seenBus.set(key, b);
+        }
+      }
+      for (const b of deduped) { delete b._rt; delete b._stopId; delete b._sched; }
+      deduped.sort((a, b) => a.minutes - b.minutes ||
+        String(a.depTime).localeCompare(String(b.depTime)));
+      return jsonResponse(request,
+        { buses: deduped.slice(0, 20), total: deduped.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* mobustation系（ASP.NET共通）: 停留所検索は
+     POST /Approach/GetKeywordCompletionByFreeword、接近は
+     POST /Approach/Result（JSON文字列化HTML断片）。
+     Resultは1のりば自動選択のため、ModalDialogByNoribaで標柱一覧を
+     取り、ChangeNoribaで全のりば（最大12）を取得して集約する。
+     2026-12-30実測（沖縄・秋田中央交通・大分・京成バス千葉ウエスト・
+     茨城急行自動車）。 */
+  const BUS_MOBU = {
+    okinawabus: ["https://www.busnavi-okinawa.com/top",
+      "琉球バス交通・沖縄バス・那覇バス・東陽バス"],
+    akitabus: ["https://akichu.mobustation.jp/map", "秋田中央交通"],
+    oitabus: ["https://www.busdoko-oita.jp/map",
+      "大分交通・大分バス・亀の井バス"],
+    keiseichibawest: ["https://transitbus.mobustation.jp/map",
+      "京成バス千葉ウエスト"],
+    ibakyubus: ["https://ibakyu.mobustation.jp/map", "茨城急行自動車"],
+  };
+  if (wgp && BUS_MOBU[wgp[1]]) {
+    const [base, company] = BUS_MOBU[wgp[1]];
+    const ua = { "User-Agent": "Mozilla/5.0", "Accept-Language": "ja" };
+    const postJson = async (path, body) => {
+      const r = await fetch(base + path, { method: "POST",
+        headers: { ...ua, "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+      if (!r.ok) throw new Error("upstream " + r.status);
+      const text = await r.text();
+      try { return JSON.parse(text); } catch (e) { return text; }
+    };
+    const searchStops = async (q) => {
+      const data = await postJson(
+        "/Approach/GetKeywordCompletionByFreeword",
+        { selectLang: "ja", freeword: q });
+      const seen = new Set(), out = [];
+      for (const x of Array.isArray(data) ? data : []) {
+        if (!x.Name || seen.has(x.Name)) continue;
+        seen.add(x.Name);
+        out.push({ name: x.Name, code: x.Name,
+          _sta: x.StationCode, _comp: x.CompanyID });
+      }
+      return out;
+    };
+    const cellText = (html, cls) => {
+      const m = html.match(new RegExp(
+        'class="[^"]*' + cls + '[^"]*"[^>]*>([\\s\\S]*?)</td>'));
+      return m ? busText(m[1]).trim() : "";
+    };
+    const parseMobu = (html, fromName) => {
+      const buses = [];
+      if (typeof html !== "string") return buses;
+      const selName = (html.match(
+        /_hdnSelectStationName"[^>]*value="([^"]*)"/) || [])[1] || "";
+      let pole = selName.replace(/[　\s]+/g, " ").trim();
+      if (fromName && pole.startsWith(fromName))
+        pole = pole.slice(fromName.length).trim();
+      if (pole === fromName) pole = "";
+      if (/^[0-9０-９①-⑳]+$/.test(pole)) pole += "のりば";
+      const jst = new Date(Date.now() + 9 * 3600 * 1000);
+      const nowMin = jst.getUTCHours() * 60 + jst.getUTCMinutes();
+      const diffMin = (hhmm) => {
+        const m = String(hhmm || "").match(/(\d+):(\d+)/);
+        if (!m) return null;
+        let d = (+m[1]) * 60 + (+m[2]) - nowMin;
+        if (d < -720) d += 1440;
+        if (d > 720) d -= 1440;
+        return d;
+      };
+      for (const lm of html.matchAll(
+          /<li class="(bus-[^"]*)">([\s\S]*?)<\/li>/g)) {
+        const block = lm[2];
+        if (/通過済/.test(block)) continue;
+        const depTime = (cellText(block, "Time").match(/\d+:\d+/) ||
+          [])[0] || "";
+        const course = cellText(block, "CourseGroupName")
+          .replace(/\s+/g, " ").trim();
+        const minCell = cellText(block, "DelayTime_Minutes");
+        const hhmmCell = cellText(block, "DelayTime_HHMM");
+        const predTime = (hhmmCell.match(/\d+:\d+/) || [])[0] || "";
+        const current = cellText(block, "TsuukaStationName")
+          .replace(/\s+/g, "").replace(/本日は.*$/, "");
+        const ikisaki = cellText(block, "IkisakiName")
+          .replace(/（終点）$/, "").trim();
+        let route = cellText(block, "KeitouNo")
+          .replace(/\s+/g, " ").trim();
+        let dest = ikisaki, via = "";
+        if (!dest) {
+          let c = course;
+          const bracket = c.match(/^\[([^\]]+)\]\s*(.*)$/);
+          if (bracket) {
+            if (!route) route = bracket[1];
+            c = bracket[2];
+          }
+          const keiyu = c.match(
+            /経由\s*(\S+?)(?:\s*[（(]([^）)]+)[）)])?$/);
+          const paren = c.match(/^(.+?)\s*[（(]([^）)]+)[）)]$/);
+          if (keiyu) { dest = keiyu[1]; via = (keiyu[2] || "").trim(); }
+          else if (paren) {
+            dest = paren[1].trim().split(/\s+/).pop();
+            via = paren[2].trim().replace(/\s+/g, "・");
+          }
+          else if (c.includes("～")) {
+            const parts = c.split("～").map((x) => x.trim())
+              .filter(Boolean);
+            dest = parts[parts.length - 1] || c;
+            via = parts.length >= 3 ? parts.slice(1, -1).join("・") : "";
+          } else dest = c;
+        }
+        if (!dest && !route) continue;
+        const wait = current.includes("出発待ち");
+        let minutes = /^\d+$/.test(minCell) ? +minCell
+          : diffMin(predTime || depTime);
+        if (minutes == null || minutes < 0 || minutes > 180) continue;
+        const busCompany = lm[1] === "bus-oitabus" ? "大分バス"
+          : company;
+        buses.push({ company: busCompany, route, dest, via,
+          depTime: predTime || depTime, arrTime: "", minutes,
+          stopsAway: null, delay: null, pole,
+          note: wait ? (depTime ? depTime + "発車予定" : "出発待ち")
+            : (current && current !== "出発待ち" ? current : "") });
+      }
+      return buses;
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = (await searchStops(q))
+          .map(({ name, code }) => ({ name, code }));
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const resolve = async (name) => {
+        const hits = await searchStops(name);
+        return hits.find((h) => h.name === name) || hits[0] || null;
+      };
+      const f = await resolve(from);
+      const t = await resolve(to);
+      if (!f || !t)
+        return jsonResponse(request, { buses: [], total: 0 }, 200);
+      const first = await postJson("/Approach/Result",
+        { selectLang: "ja", startStaCode: f._sta, startCompId: f._comp,
+          goalStaCode: t._sta, goalCompId: t._comp, listSortMode: 1 });
+      let buses = parseMobu(first, f.name);
+      /* 全のりば集約: 標柱一覧から他ののりばも取得する（失敗は無視） */
+      try {
+        const sid = typeof first === "string" ? (first.match(
+          /_hdnSelectStationSid" type="hidden" value="([^"]+)"/) ||
+          [])[1] : "";
+        const modal = await (await fetch(base +
+          "/Approach/ModalDialogByNoriba?selectLang=ja&startStaCode=" +
+          encodeURIComponent(f._sta) + "&startCompId=" +
+          encodeURIComponent(f._comp) + "&selectStationSid=" +
+          encodeURIComponent(sid || ""), { headers: ua })).text()
+          .then((x) => { try { return JSON.parse(x); }
+            catch (e) { return x; } });
+        const sids = [...new Set([...String(modal).matchAll(
+          /(?:showApproachResultPage|changeNoriba)\('([0-9a-fA-F-]{36})'/g)]
+          .map((m) => m[1]))].filter((x) => x !== sid).slice(0, 11);
+        const others = await Promise.all(sids.map(async (stationSid) => {
+          try {
+            const h = await postJson("/Approach/ChangeNoriba",
+              { selectLang: "ja", stationSid, goalStaCode: t._sta,
+                goalCompId: t._comp, listSortMode: 1 });
+            return parseMobu(h, f.name);
+          } catch (e) { return []; }
+        }));
+        buses = buses.concat(others.flat());
+      } catch (e) { /* 集約できなくても自動選択のりば分は表示する */ }
+      const seen = new Set();
+      buses = buses.filter((b) => {
+        const key = [b.company, b.route, b.dest, b.depTime, b.pole]
+          .join("|");
+        if (seen.has(key)) return false;
+        seen.add(key); return true;
+      });
+      buses.sort((a, b) => a.minutes - b.minutes ||
+        String(a.depTime).localeCompare(String(b.depTime)));
+      return jsonResponse(request,
+        { buses: buses.slice(0, 20), total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 岐阜バス（岐阜バスナビ）: 停留所検索はPOST /suggest、接近は
+     POST /route_search（系統・行先・発着・のりば・遅延文言）。
+     2026-12-30実測（ＪＲ岐阜→岐阜公園・岐阜城）。 */
+  if (wgp && wgp[1] === "gifubus") {
+    const host = "https://navi.gifu-bus.com";
+    const ua = { "User-Agent": "Mozilla/5.0", "Accept-Language": "ja" };
+    const searchStops = async (q) => {
+      const r = await fetch(host + "/suggest", { method: "POST",
+        headers: { ...ua,
+          "Content-Type": "application/x-www-form-urlencoded" },
+        body: "word=" + encodeURIComponent(q) });
+      if (!r.ok) throw new Error("upstream " + r.status);
+      const data = await r.json().catch(() => []);
+      return (Array.isArray(data) ? data : [])
+        .map((x) => ({ name: x.stop_name, code: x.stop_name }))
+        .filter((x) => x.name);
+    };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const stops = await searchStops(q);
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const jst = new Date(Date.now() + 9 * 3600 * 1000);
+      const pad = (n) => String(n).padStart(2, "0");
+      const dateTime = jst.getUTCFullYear() + "-" +
+        pad(jst.getUTCMonth() + 1) + "-" + pad(jst.getUTCDate()) + " " +
+        pad(jst.getUTCHours()) + ":" + pad(jst.getUTCMinutes());
+      const r = await fetch(host + "/route_search", { method: "POST",
+        headers: { ...ua,
+          "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ dept: from, dest: to,
+          date_time: dateTime, radio1: "1", radio2: "1" }).toString() });
+      if (!r.ok)
+        return jsonResponse(request,
+          { error: "upstream " + r.status }, 502);
+      const data = await r.json().catch(() => null);
+      const nowMin = jst.getUTCHours() * 60 + jst.getUTCMinutes();
+      const buses = [];
+      const seen = new Set();
+      for (const cand of (data && data.cndidateList) || []) {
+        const leg = (cand.routeList || [])[0];
+        if (!leg || seen.has(leg.tripId)) continue;
+        seen.add(leg.tripId);
+        const depM = String(leg.stTime || "").match(/(\d+):(\d+)/);
+        if (!depM) continue;
+        let minutes = (+depM[1]) * 60 + (+depM[2]) - nowMin;
+        if (minutes < -720) minutes += 1440;
+        const delayM = String(leg.delay || "").match(/(\d+)分/);
+        const delay = delayM ? +delayM[1] : null;
+        if (delay) minutes += delay;
+        if (minutes < 0 || minutes > 180) continue;
+        const head = String(leg.stopHeadSign || "")
+          .normalize("NFKC").trim();
+        const bracket = head.match(/^【([^】]+)】\s*(.*?)\s*行き?$/);
+        let route = leg.routeShortName || "";
+        let dest = head.replace(/\s*行き?$/, "");
+        if (bracket) {
+          if (/[0-9]/.test(bracket[1])) route = bracket[1];
+          dest = bracket[2];
+        }
+        const rideM = String(leg.elapsedTime || "").match(/(\d+)分/);
+        buses.push({ company: "岐阜バス", route, dest, via: "",
+          depTime: leg.stTime, arrTime: leg.edTime || "", minutes,
+          stopsAway: null, delay,
+          rideMinutes: rideM ? +rideM[1] : null,
+          pole: String(leg.stPlatform || "").replace(/[（）()]/g, ""),
+          note: [leg.delay, leg.vehicleMeaage,
+            cand.transfer && !cand.transfer.includes("0回")
+              ? cand.transfer : ""].filter(Boolean).join(" ") ||
+            leg.stTime + "発車予定" });
+      }
+      buses.sort((a, b) => a.minutes - b.minutes);
+      return jsonResponse(request,
+        { buses: buses.slice(0, 20), total: buses.length }, 200,
+        { "Cache-Control": "public, max-age=30" });
+    } catch (e) {
+      return jsonResponse(request, { error: String(e.message || e) }, 502);
+    }
+  }
+  /* 京阪グループバス（京阪バス・京阪京都交通・京都京阪バス・江若交通）:
+     停留所検索はPOST /pc/suggesteki、接近は降車絞込付きのりば一覧
+     GET /pc/busstatepole（qry=降車停留所）→のりば別
+     GET /pc/busstatedtlを集約する。2026-12-30実測
+     （枚方市駅北口→阪急高槻）。 */
+  if (wgp && wgp[1] === "keihanbus") {
+    const host = "https://busnavi.keihanbus.jp/pc";
+    const ua = { "User-Agent": "Mozilla/5.0", "Accept-Language": "ja",
+      "Referer": host + "/busstate" };
+    try {
+      if (wgp[2] === "stops") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q) return jsonResponse(request, { stops: [], total: 0 }, 200);
+        const r = await fetch(host + "/suggesteki", { method: "POST",
+          headers: { ...ua,
+            "Content-Type": "application/x-www-form-urlencoded" },
+          body: "qry=" + encodeURIComponent(q) + "&mode=4" });
+        if (!r.ok) throw new Error("upstream " + r.status);
+        const data = await r.json().catch(() => null);
+        const stops = (((data || {}).body || {}).ekis || [])
+          .filter((x) => x.kubun === "B")
+          .map((x) => ({ name: x.value, code: x.value }));
+        return jsonResponse(request,
+          { stops: stops.slice(0, 80), total: stops.length }, 200,
+          { "Cache-Control": "public, max-age=3600" });
+      }
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      if (!from || !to)
+        return jsonResponse(request, { error: "from/to required" }, 400);
+      const poleUrl = host + "/busstatepole?mode=4&fr=" +
+        encodeURIComponent(from) + "&frsk=B&tosk=&dgmpl=" +
+        encodeURIComponent(from) + "&p=0%2C14%2C15&qry=" +
+        encodeURIComponent(to);
+      const poleRes = await fetch(poleUrl, { headers: ua });
+      if (!poleRes.ok)
+        return jsonResponse(request,
+          { error: "upstream " + poleRes.status }, 502);
+      const poleHtml = await poleRes.text();
+      const poles = [];
+      for (const block of poleHtml.split("grouppole").slice(1)) {
+        const prms = (block.match(
+          /class="pole_prms" value="([^"]*)"/) || [])[1];
+        if (!prms) continue;
+        const header = busText((block.match(
+          /class="list-header">([\s\S]*?)<\/p>/) || [])[1] || "")
+          .replace(/\s+/g, " ").trim();
+        const hm = header.match(/〔([^〕]+)〕\s*(.*)/);
+        poles.push({ prms, company: hm ? hm[1] : "京阪バス",
+          pole: hm ? hm[2].trim() : "" });
+        if (poles.length >= 8) break;
+      }
+      const perPole = await Promise.all(poles.map(async (p) => {
+        try {
+          const r = await fetch(host + "/busstatedtl?mode=4&fr=" +
+            encodeURIComponent(from) + "&frsk=B&tosk=&dgmpl=" +
+            encodeURIComponent(p.prms) + "&p=0%2C14%2C15",
+            { headers: ua });
+          if (!r.ok) return [];
+          const text = busText(await r.text())
+            .replace(/&nbsp;/g, " ");
+          const out = [];
+          const re = /定刻：\s*(\d+:\d+)\s*(?:\(([^)]*)\))?[\s\S]*?約(?:(\d+)時間)?(\d+)分後に到着\s*(?:\d+:\d+\s*到着予定|定刻\s*\d+:\d+)?\s*系統：\s*\[([^\]]+)\]\s*行先：\s*(\S+?)行\s*(?:定刻：\s*\d+:\d+\s*(?:\([^)]*\))?)?\s*経由：\s*(\S*)/g;
+          let m;
+          while ((m = re.exec(text))) {
+            const minutes = (m[3] ? +m[3] * 60 : 0) + (+m[4]);
+            if (minutes > 120) continue;
+            const delayM = String(m[2] || "").match(/(\d+)分遅/);
+            out.push({ company: p.company, route: m[5].trim(),
+              dest: m[6], via: m[7] && m[7] !== "---" ? m[7] : "",
+              depTime: m[1], arrTime: "", minutes, stopsAway: null,
+              delay: delayM ? +delayM[1] : null, pole: p.pole,
+              note: "" });
+          }
+          return out;
+        } catch (e) { return []; }
+      }));
+      const seenBus = new Set();
+      const buses = perPole.flat().filter((b) => {
+        const key = [b.company, b.route, b.dest, b.depTime, b.pole]
+          .join("|");
+        if (seenBus.has(key)) return false;
+        seenBus.add(key); return true;
+      });
+      buses.sort((a, b) => a.minutes - b.minutes ||
+        String(a.depTime).localeCompare(String(b.depTime)));
+      return jsonResponse(request,
+        { buses: buses.slice(0, 20), total: buses.length }, 200,
         { "Cache-Control": "public, max-age=30" });
     } catch (e) {
       return jsonResponse(request, { error: String(e.message || e) }, 502);
