@@ -2303,14 +2303,105 @@ function departCard(s,isFinal){
    s.merge_split_type===2?"途中で併結します。":""]),extraHtml:cars,
   womenHtml:womenLinkHtml({op:"odakyu",lineName:"小田急線",type:s.train_type_name||TYPES[s.train_type]?.name||"",dest:dest.split("\n")[0],cars:s.number_of_cars})});
 }
+/* 分割・併結列車の停車駅表示。
+   公式詳細（/trains/{code}）は分割列車を編成ごとに返すが、先頭編成は
+   共通区間＋自編成区間、後続編成は分割駅から先だけのため、そのまま
+   連結すると小田原の次に相模大野へ戻る並びになり、片側だけ見える／
+   打ち切り注記が終着駅の後に出る誤表示になっていた。
+   ここでは共通区間を1回だけ出し、分割後は行き先ごとに分けて出す。
+   また箱根湯本行きは詳細が小田原で打ち切られるため、公式
+   ロマンスカー停車駅案内（箱根湯本着時刻を含む）で終着駅だけ補う。
+   補完が取れない場合は編成ごとに正しい行き先で打ち切りを明示する。 */
+function odakyuPartHeading(part){
+ if(part?._heading)return part._heading;
+ const dest=part?.final_destination_name?formalDest(part.final_destination_name):"";
+ const name=part?.train_name||"";
+ if(name&&dest)return `${name}・${dest}行き`;
+ return name||(dest?`${dest}行き`:"");}
+function odakyuAppendSupplementStops(parts,supplementParts,getStops,setStops){
+ /* parts: 詳細編成、supplementParts: stops v2編成。
+    行き先（または列車名）が一致する編成について、既存停車駅より先の
+    未収録駅だけを末尾に足す。時刻が逆行する駅は足さない（推測しない）。 */
+ let added=0;
+ for(const part of parts||[]){
+  const stops=getStops(part)||[];
+  if(!stops.length)continue;
+  const dest=formalDest(part.final_destination_name||"");
+  const last=stops[stops.length-1];
+  if(dest&&formalDest(last.station_name||"")===dest)continue;
+  const sup=(supplementParts||[]).find(p=>
+   (part.train_name&&p.train_name===part.train_name)
+   ||(dest&&formalDest(p.final_destination_name||"")===dest));
+  if(!sup)continue;
+  const have=new Set(stops.map(s=>String(s.station_code)));
+  const lastTime=last.arrive_time??last.departure_time??0;
+  const extra=(sup.schedules||[]).filter(s=>
+   !have.has(String(s.station_code))&&!s.invalid_stopping
+   &&(s.arrive_time==null||s.arrive_time>=lastTime));
+  if(extra.length){setStops(part,[...stops,...extra]);added+=extra.length;}}
+ return added;}
+async function odakyuFetchSupplementStops(code,upDown,trainType){
+ const path=trainType===1?"/romancecars/schedules/stopsv2":"/trains/schedules/stopsv2";
+ const data=await api(`${path}?train_code=${encodeURIComponent(code)}`
+  +`&up_down=${upDown||"10"}&direction=${upDown==="01"?1:2}&time=0`);
+ return Array.isArray(data)?data:[];}
+function odakyuSplitSections(details){
+ const parts=(details||[]).filter(x=>(x.arrive_times||[]).length);
+ if(parts.length<2)return parts.map(p=>({heading:"",stops:p.arrive_times,
+  finalDest:p.final_destination_name||""}));
+ const first=parts[0],firstStops=first.arrive_times;
+ const splitCode=parts[1].arrive_times[0]?.station_code;
+ const splitIdx=firstStops.findIndex(s=>String(s.station_code)===String(splitCode));
+ if(splitIdx<=0)return parts.map(p=>({heading:odakyuPartHeading(p),
+  stops:p.arrive_times,finalDest:p.final_destination_name||""}));
+ const splitName=firstStops[splitIdx].station_name;
+ const sections=[{heading:`共通区間（${splitName}で分割）`,
+  stops:firstStops.slice(0,splitIdx),finalDest:""}];
+ sections.push({heading:odakyuPartHeading(first),
+  stops:firstStops.slice(splitIdx),finalDest:first.final_destination_name||""});
+ for(const p of parts.slice(1))sections.push({heading:odakyuPartHeading(p),
+  stops:p.arrive_times,finalDest:p.final_destination_name||""});
+ return sections;}
+function odakyuMergeSections(own,other,mergeName){
+ /* 併結列車（上りえのしま＋はこね等）: 自編成・相手編成の併結駅までと、
+    併結後の共通区間に分ける。併結駅が見つからなければ自編成のみ。 */
+ const ownStops=own?.arrive_times||[],otherStops=other?.arrive_times||[];
+ const mergeCode=ownStops.find(s=>formalDest(s.station_name)===formalDest(mergeName||""))
+  ?.station_code;
+ if(!mergeCode||!otherStops.length)return null;
+ const ownFirst=ownStops.findIndex(s=>String(s.station_code)===String(mergeCode));
+ const ownLast=ownStops.map(s=>String(s.station_code)).lastIndexOf(String(mergeCode));
+ const otherFirst=otherStops.findIndex(s=>String(s.station_code)===String(mergeCode));
+ const otherLast=otherStops.map(s=>String(s.station_code)).lastIndexOf(String(mergeCode));
+ if(ownFirst<0||otherFirst<0)return null;
+ /* 公式詳細は位置により併結駅で打ち切られる編成があるため、
+    併結後の共通区間は併結駅より先まで返っている側から取る */
+ const ownTail=ownStops.slice(ownLast),otherTail=otherStops.slice(otherLast);
+ const common=otherTail.length>ownTail.length?otherTail:ownTail;
+ return [
+  {heading:odakyuPartHeading(own),stops:ownStops.slice(0,ownFirst+1),finalDest:""},
+  {heading:odakyuPartHeading(other),stops:otherStops.slice(0,otherFirst+1),finalDest:""},
+  {heading:`共通区間（${mergeName}で併結）`,stops:common,
+   finalDest:own.final_destination_name||other.final_destination_name||""}];}
 async function loadOdakyuStops(key){
  const [,code,time]=key.split("_");
  const data=await api(`/trains/schedules/stopsv2?train_code=${encodeURIComponent(code)}&up_down=${DIRECTIONS[sel.direction].upDown}&direction=${sel.direction}&time=${time}`);
  const sched=schedules.find(s=>s.train_code===code&&String(s.departure_time)===String(time));
  const extra=sched?isExtraTrain(sched):false;
+ const parts=Array.isArray(data)?data:[];
+ /* 箱根湯本行き等、終着駅が欠ける編成は公式ロマンスカー停車駅案内で補う */
+ if(sched?.train_type===1&&parts.some(p=>{
+   const last=(p.schedules||[]).at(-1);
+   return p.final_destination_name&&last
+    &&formalDest(last.station_name)!==formalDest(p.final_destination_name);})){
+  try{const sup=await odakyuFetchSupplementStops(code,
+    DIRECTIONS[sel.direction].upDown,1);
+   odakyuAppendSupplementStops(parts,sup,p=>p.schedules,
+    (p,stops)=>{p.schedules=stops;});}catch(e){/* 補完失敗時は編成ごとの注記に任せる */}}
  let html="";
- for(const part of (Array.isArray(data)?data:[])){
-  if(part.train_name)html+=`<p style="font-weight:700;padding:6px 0">${esc(part.train_name)}</p>`;
+ for(const part of parts){
+  const heading=parts.length>1?odakyuPartHeading(part):(part.train_name||"");
+  if(heading)html+=`<p style="font-weight:700;padding:6px 0">${esc(heading)}</p>`;
   for(const a of (part.schedules||[])){
    if(a.estimate_suspend_arrive===1){
     html+=stopRowHtml({name:a.station_name,suspend:true,numHtml:odakyuStopNumHtml(a.station_code,a.station_name)});continue;}
@@ -2320,10 +2411,11 @@ async function loadOdakyuStops(key){
    html+=stopRowHtml({name:a.station_name,home:a.home_no||"",numHtml:odakyuStopNumHtml(a.station_code,a.station_name),
     timeLabel:extra?"到着見込":"到着予定",
     timeHtml:`${fmtTime(t)}${!extra&&a.estimate_delay>0?` <span class="delay-pill">+${a.estimate_delay}分</span>`:""}`,
-    people:peopleHtml(a.estimate_passenger_level)});}}
- const lastPart=(Array.isArray(data)?data:[])[(Array.isArray(data)?data:[]).length-1];
- const lastSched=lastPart?.schedules?.[lastPart.schedules.length-1];
- if(sched)html+=truncationNoticeHtml(lastSched?.station_name,sched.final_destination_name);
+    people:peopleHtml(a.estimate_passenger_level)});}
+  /* 打ち切り注記は編成ごとに出す（分割列車で片瀬江ノ島の後に
+     箱根湯本行きの注記が出る誤表示の防止） */
+  html+=truncationNoticeHtml((part.schedules||[]).at(-1)?.station_name,
+   part.final_destination_name||sched?.final_destination_name);}
  return html;}
 function renderDepart(keepScroll=true){
  if(GEN_OPS.includes(operator))return renderGenDepart(operator,keepScroll);
@@ -2624,11 +2716,50 @@ async function showTrainDialog(code){
    取得できませんでした（${esc(e.message)}）</div>
    <div class="dialog-actions"><button class="btn-text" onclick="closeSheet()">閉じる</button></div>`);return;}
  const d=details[0]||{};
- const originalFinals=details.map(x=>x.final_destination_name).filter(Boolean).map(formalDest).join(" / ");
+ /* 終着駅が欠ける編成（箱根湯本行きは小田原まで）は公式停車駅案内で補う */
+ if(details.some(x=>{const last=(x.arrive_times||[]).at(-1);
+   return x.final_destination_name&&last
+    &&formalDest(last.station_name)!==formalDest(x.final_destination_name);})){
+  try{const sup=await odakyuFetchSupplementStops(code,d.up_down,d.train_type);
+   odakyuAppendSupplementStops(details,sup,p=>p.arrive_times,(p,stops)=>{
+    p.arrive_times=stops.map(a=>a.passed===undefined
+     ?{...a,passed:null,estimate_arrive_time:a.estimate_arrival_time??a.arrive_time}
+     :a);});}catch(e){/* 補完失敗時は編成ごとの注記に任せる */}}
+ /* 分割・併結列車は相手編成の停車駅も取得して両区間を出す。
+    公式詳細は位置により自編成だけ／併結駅までしか返らないことがある
+    （はこね37号: 新百合ヶ丘通過後は箱根側のみ返り、江ノ島側が消えた）。 */
+ const liveTrain=trains.find(t=>t.train_code===code);
+ let mergeSections=null,splitParts=null;
+ if(liveTrain?.merge_split&&liveTrain.merge_split_after_train_code){
+  try{const otherCode=liveTrain.merge_split_after_train_code;
+   const other=await api(`/trains/${encodeURIComponent(otherCode)}?version=v2`);
+   if(other?.[0]){
+    if(!d.train_name&&romanceName(code))d._heading=`${romanceName(code)}・${formalDest(d.final_destination_name||"")}行き`;
+    if(!other[0].train_name&&romanceName(otherCode))
+     other[0]._heading=`${romanceName(otherCode)}・${formalDest(other[0].final_destination_name||"")}行き`;
+    if(liveTrain.merge_split===2)
+     mergeSections=odakyuMergeSections(d,other[0],d.destination_station_name);
+    else if(details.length<2){
+     /* 相手編成の終着駅が欠ける場合も公式停車駅案内で補う */
+     const last=(other[0].arrive_times||[]).at(-1);
+     if(other[0].final_destination_name&&last
+      &&formalDest(last.station_name)!==formalDest(other[0].final_destination_name)){
+      try{const sup=await odakyuFetchSupplementStops(otherCode,
+        other[0].up_down,other[0].train_type);
+       odakyuAppendSupplementStops(other,sup,p=>p.arrive_times,(p,stops)=>{
+        p.arrive_times=stops.map(a=>a.passed===undefined
+         ?{...a,passed:null,estimate_arrive_time:a.estimate_arrival_time??a.arrive_time}
+         :a);});}catch(e){}}
+     splitParts=[d,other[0]];}}}
+  catch(e){/* 相手編成が取れなければ自編成のみ表示 */}}
+ const allParts=splitParts||details;
+ const originalFinals=[...new Set(allParts.map(x=>x.final_destination_name)
+  .filter(Boolean).map(formalDest))].join("／");
  const actualDestRaw=odakyuActualDest(d);
  const actualDest=actualDestRaw?formalDest(actualDestRaw):actualDestRaw;
  const finalFormal=d.final_destination_name?formalDest(d.final_destination_name):d.final_destination_name;
- const finals=actualDest&&actualDest!==finalFormal?actualDest:originalFinals;
+ const finals=allParts.length>1?originalFinals
+  :(actualDest&&actualDest!==finalFormal?actualDest:originalFinals);
  const firstPending=(d.arrive_times||[]).findIndex(a=>a.passed===null);
  let cars=firstPending>0?d.arrive_times[firstPending-1]?.estimate_number_of_cars
         :d.arrive_times?.[firstPending]?.estimate_number_of_cars;
@@ -2638,16 +2769,23 @@ async function showTrainDialog(code){
  for(const x of details){
   if(x.next_train_type&&x.next_train_type_name&&x.next_train_type!==0&&x.next_train_type!==x.train_type)
    inform+=`<p>${esc(x.destination_station_name)}駅から${esc(x.next_train_type_name)}になります</p>`;}
- if(d.destination_station_name&&finalFormal&&formalDest(d.destination_station_name)!==finalFormal)
+ if(allParts.length>1&&!mergeSections){
+  const splitName=allParts[1].arrive_times?.[0]?.station_name;
+  const partsText=allParts.map(x=>`${(x.train_name||x._heading)?esc(String(x.train_name||x._heading).replace(/・[^・]*行き$/,""))+"は":""}${esc(formalDest(x.final_destination_name||""))}行き`).join("、");
+  inform+=`<p>${splitName?esc(splitName)+"で分割します。":""}${partsText}です。</p>`;}
+ if(mergeSections)
+  inform+=`<p>${esc(formalDest(d.destination_station_name||""))}で併結します。</p>`;
+ else if(d.destination_station_name&&finalFormal&&formalDest(d.destination_station_name)!==finalFormal)
   inform+=`<p>運転区間終端：${esc(formalDest(d.destination_station_name))}（元の行先：${esc(finalFormal)}）</p>`;
  if(actualDest&&finalFormal&&actualDest!==finalFormal)
   inform+=`<p style="font-weight:700">${esc(actualDest)}止まりとなります（当初${esc(finalFormal)}行き）</p>`;
  if(d.suspend_from_station_name&&d.suspend_to_station_name)
   inform+=`<p style="font-weight:700">運休区間：${esc(d.suspend_from_station_name)} → ${esc(d.suspend_to_station_name)}</p>`;
  let timeline="",nextRowId=null;
- for(const x of details){
-  if(x.train_name)timeline+=`<p style="font-weight:700;padding:10px 0 2px">${esc(x.train_name)}</p>`;
-  const stops=x.arrive_times||[];
+ const sections=mergeSections||odakyuSplitSections(allParts);
+ for(const section of sections){
+  if(section.heading)timeline+=`<p style="font-weight:700;padding:10px 0 2px">${esc(section.heading)}</p>`;
+  const stops=section.stops||[];
   for(let i=0;i<stops.length;i++){
    const a=stops[i];
    if(i>0){
@@ -2670,14 +2808,19 @@ async function showTrainDialog(code){
     <span class="tm">${timeHtml}</span><span class="tl-num">${odakyuStopNumHtml(a.station_code,a.station_name)}</span>
     <span class="nm">${esc(a.station_name)}</span>
     <span>${isNext?`<span class="tag next-tag">次駅</span>`:""} ${peopleHtml(a.estimate_passenger_level)}</span></div>`;}
+  /* 打ち切り注記は区間ごとに出す（分割列車で片瀬江ノ島の後に
+     箱根湯本行きの注記が出る誤表示の防止） */
+  timeline+=truncationNoticeHtml(stops.at(-1)?.station_name,section.finalDest);
  }
- timeline+=truncationNoticeHtml(details[details.length-1]?.arrive_times?.at(-1)?.station_name,String(finals).split("／")[0]);
  openSheet(`<div class="sheet-handle"></div>
   ${trainSheetHead({line:"小田急"+(LINES[lineTab]?.name||"線"),lineColor:"#1484c9",
    typeHtml:`<span class="type-chip t${d.train_type}">${esc(d.train_type_name||TYPES[d.train_type]?.name||"")}</span>`,
-   trainName:romanceName(code)||d.train_name||"",no:code,
+   trainName:allParts.length>1
+    ?allParts.map(x=>String(x.train_name||x._heading||"").replace(/[（(].*[）)]$/,"").replace(/・[^・]*行き$/,"")).filter(Boolean).join("／")
+     ||romanceName(code)||""
+    :romanceName(code)||d.train_name||"",no:code,
    from:details[0]?.arrive_times?.[0]?.station_name||"",cars,
-   destNumHtml:destNumOdakyu(String(finals).split("／")[0]),dest:finals,
+   destNumHtml:String(finals).split("／").map(destNumOdakyu).join(""),dest:finals,
    delay:d.delay_min>0?d.delay_min:0,
    womenHtml:womenLinkHtml({op:"odakyu",lineName:"小田急線",
     type:d.train_type_name||TYPES[d.train_type]?.name||"",
@@ -5805,7 +5948,13 @@ function jrDepartList(){
   if(sortKey==null||sortKey<now-2)continue;
   list.push({t,e,plan,prospect,sortKey});}
  const suppKey=[selJ.screen,st[1],selJ.dir,supplementBucket()].join("|");
- const supp=jrRouteSupplementCache.get(suppKey)||[];
+ /* 5分バケット境界・取得失敗で補完が消えないよう、前バケットの
+    未発車分を引き継ぐ（新しい取得が終われば差し替わる） */
+ let supp=jrRouteSupplementCache.get(suppKey)||[];
+ if(!supp.length){
+  const prev=jrRouteSupplementCache.get(
+   [selJ.screen,st[1],selJ.dir,supplementBucket()-1].join("|"))||[];
+  supp=prev.filter(e=>genTimeMin(e.time)!=null&&genTimeMin(e.time)>=now-2);}
  const have=new Set(list.map(x=>normTrainNo("jr",x.t.trainNo)).filter(Boolean));
  const usedLive=new Set();
  const seenJrSupplement=new Set();
@@ -5838,6 +5987,8 @@ async function fetchJrRouteSupplement(){
  const scr=jrScreen(),st=jrStation();if(!scr||!st)return;
  const key=[selJ.screen,st[1],selJ.dir,supplementBucket()].join("|");
  if(jrRouteSupplementCache.has(key))return;
+ for(const k of jrRouteSupplementCache.keys())
+  if(+k.split("|").pop()<supplementBucket()-1)jrRouteSupplementCache.delete(k);
  const end=selJ.dir==="up"?scr.stations[0]:scr.stations[scr.stations.length-1];
  if(!end||end[1]===st[1]){jrRouteSupplementCache.set(key,[]);return;}
  try{
@@ -6395,7 +6546,9 @@ function renderToeiDepart(keepScroll=true){
   toeiSupplementCache.set(suppKey,[]);
   fetchTimetableSupplement("toei",{id:l.id,stations:l.stations.map(x=>[x[0],x[0],x[1]])},
    [selT.station,selT.station,l.stations[stIdx][1]],selT.dir)
-   .then(entries=>{toeiSupplementCache.set(suppKey,entries);
+   .then(entries=>{for(const k of toeiSupplementCache.keys())
+     if(+k.split("|").pop()<supplementBucket()-1)toeiSupplementCache.delete(k);
+    toeiSupplementCache.set(suppKey,entries);
     if(operator==="toei"&&entries.length)renderToeiDepart(true);})
    .catch(()=>{});}
  const list=toeiOpTrains.filter(t=>t.up===(selT.dir==="up"))
@@ -6407,7 +6560,12 @@ function renderToeiDepart(keepScroll=true){
  const haveNo=new Set(list.map(t=>normTrainNo("toei",t.no)).filter(Boolean));
  const usedToei=new Set();
  const seenToeiSupplement=new Set();
- for(const e of toeiSupplementCache.get(suppKey)||[]){
+ /* 5分バケット境界で補完が消えないよう前バケットの未発車分を引き継ぐ */
+ const cachedToeiSupp=toeiSupplementCache.get(suppKey);
+ const toeiSuppEntries=(cachedToeiSupp&&cachedToeiSupp.length)?cachedToeiSupp:
+  (toeiSupplementCache.get([l.id,selT.station,selT.dir,supplementBucket()-1].join("|"))||[])
+   .filter(e=>genTimeMin(e.time)!=null&&genTimeMin(e.time)>=jrNowMin()-2);
+ for(const e of toeiSuppEntries){
   if(list.length>=40)break;
   if(e.no&&haveNo.has(normTrainNo("toei",e.no)))continue;
   const sKey=[e.time,formalDest(e.dest||""),normTrainNo("toei",e.no)].join("|");
@@ -10188,6 +10346,24 @@ function genApproaching(op,line,stIdx,dir){
    Worker中継が必要なものは worker.js の時刻表ルートを使う（デプロイは親）。
    補完列車は depTime 付きで合流し、時刻順に並べ替える。 */
 const timetableSupplementCache=new Map();
+/* 補完キャッシュの同期参照。情報更新のたびに初回描画が在線列車のみに
+   なり、補完列車が消えて再表示されるのを防ぐため、取得済み補完
+   （当バケット／前バケット）を初回描画へ同期的に合流させる。
+   過ぎた時刻の補完は落とす（古い補完で発車済み列車を出さない）。 */
+function supplementCacheKey(op,line,station,dir,bucket){
+ const stationName=station[2]||station[1]||"";
+ return [op,line.id,stationName,dir,timetableTarget(),bucket].join("|");}
+function freshSupplementEntries(entries){
+ if(!entries||!entries.length)return entries||[];
+ const now=jrNowMin();
+ const out=entries.filter(e=>genTimeMin(e.time)!=null&&genTimeMin(e.time)>=now-2);
+ out.past=entries.past;out.exhaustive=entries.exhaustive;return out;}
+function peekTimetableSupplement(op,line,station,dir){
+ const bucket=supplementBucket();
+ for(const b of [bucket,bucket-1]){
+  const hit=timetableSupplementCache.get(supplementCacheKey(op,line,station,dir,b));
+  if(hit&&hit.length)return freshSupplementEntries(hit);}
+ return [];}
 function timetableTarget(){
  const d=new Date(Date.now()+9*3600*1000).getUTCDay();
  return (d===0||d===6)?"holiday":"weekday";}
@@ -10445,8 +10621,8 @@ function sortDepartList(list,stIdx){
   ||Math.abs(a.idx-stIdx)-Math.abs(b.idx-stIdx));}
 async function fetchTimetableSupplement(op,line,station,dir){
  const stationName=station[2]||station[1]||"";
- const bucket=Math.floor(Date.now()/300000);
- const cacheKey=[op,line.id,stationName,dir,timetableTarget(),bucket].join("|");
+ const bucket=supplementBucket();
+ const cacheKey=supplementCacheKey(op,line,station,dir,bucket);
  if(timetableSupplementCache.has(cacheKey))return timetableSupplementCache.get(cacheKey);
  let entries=[];
  /* 駅時刻表まるごと（終電まで）が取れた場合だけ最終列車判定に使う。
@@ -10714,6 +10890,8 @@ async function fetchTimetableSupplement(op,line,station,dir){
   rawCount:rawCountOverride!=null?rawCountOverride:(rawEntriesCount),
   futureCount:futureEntries.length,
   rawTimes:rawEntryTimes});
+ for(const k of timetableSupplementCache.keys())
+  if(+k.split("|").pop()<bucket-1)timetableSupplementCache.delete(k);
  timetableSupplementCache.set(cacheKey,entries);
  return entries;}
 
@@ -10978,7 +11156,19 @@ async function renderGenDepart(op,keepScroll=true){
    list=sortDepartList(list,stIdx).slice(0,40);
   }catch(e){/* 補完失敗時は在線のみ */}}
  /* 時刻表補完は初回描画をブロックしない（JR北海道は全線区ダイヤ取得が
-    重く、補完待ちで発車案内が空白になるため）。描画後に追記する */
+    重く、補完待ちで発車案内が空白になるため）。ただし取得済み補完は
+    初回描画へ同期合流させる。そうしないと情報更新のたびに補完列車が
+    消え、非同期取得後に再表示される。在線側の発車時刻も前回分を
+    引き継いで重複判定・並び順の土台にする（新しい取得で差し替わる）。 */
+ if(op!=="seibu"&&list.length<40){
+  const depCache=st._depCache||(st._depCache=new Map());
+  for(const x of list){
+   const c=depCache.get(x.t.key);
+   if(c&&genTimeMin(c.depTime)!=null&&genTimeMin(c.depTime)>=jrNowMin()-2){
+    x.depTime=c.depTime;x.platform=c.platform;x.nextStop=c.nextStop;}}
+  const cachedSupp=peekTimetableSupplement(op,line,station,st.sel.dir);
+  if(cachedSupp.length)
+   list=mergeTimetableSupplement(list,cachedSupp,op,station,stIdx,st.sel.dir,line);}
  let finalKeys=new Set(),listExhaustive=false;
  const draw=(enriched)=>{
   if(operator!==op)return;
@@ -11092,16 +11282,25 @@ async function renderGenDepart(op,keepScroll=true){
    else if(stops.patternRange&&stIdx>=stops.patternRange[0]&&stIdx<=stops.patternRange[1]){
     x._gone=true;changed=true;}}}));
  if(op==="seibu")changed=await genSeibuDepartures(op,line,station,list)||changed;
- const entries=await supplementPromise;
+ const fetchedEntries=await supplementPromise;
  const nowToken=[op,st.sel.line,st.sel.station,st.sel.dir,st.updated].join("|");
  if(operator!==op||token!==nowToken)return;
- list=list.filter(x=>!x._gone);
+ /* 在線側の発車時刻を次回更新の初回描画用に保持する */
+ const depCache2=st._depCache||(st._depCache=new Map());
+ for(const x of list)if(x.depTime&&!x.t._supplement)
+  depCache2.set(x.t.key,{depTime:x.depTime,platform:x.platform,nextStop:x.nextStop});
+ /* 取得失敗・空応答では初回描画に入れた取得済み補完を維持する。
+    新しい補完が取れた場合は初回分の補完を外してから合流し直す
+    （二重表示防止。描画は合流後だけなので消えて見えない）。 */
+ const entries=fetchedEntries.length?fetchedEntries
+  :peekTimetableSupplement(op,line,station,st.sel.dir);
+ list=list.filter(x=>!x._gone&&(op==="seibu"||!x.t._supplement));
  if(entries.length)list=mergeTimetableSupplement(list,entries,op,station,stIdx,st.sel.dir,line);
  list=sortDepartList(list,stIdx).slice(0,40);
  /* 行き先別最終列車: 駅時刻表で終電まで網羅でき、表示が40本で
     切れていない場合だけ判定する（それ以外は推測表示しない）。
     停車・通過は保持パターンと取得済み停車駅で確定できる場合のみ使う。 */
- listExhaustive=!!entries.exhaustive||seibuExhaustive;
+ listExhaustive=!!fetchedEntries.exhaustive||seibuExhaustive;
  if(listExhaustive&&list.length&&list.length<40){
   await Promise.all(list.map(x=>genLoadStops(op,x.t,line).catch(()=>null)));
   if(operator!==op||token!==[op,st.sel.line,st.sel.station,st.sel.dir,st.updated].join("|"))return;
@@ -11553,12 +11752,14 @@ window.__trainApp={
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
   patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,
+  peekTimetableSupplement,supplementCacheKey,timetableSupplementCache,
   genStopsSummary:(op)=>{const st=genEnsure(op);const by={};
    for(const t of st.trains){const k=(t.originOp||op)+"/"+(t.stopsLoader?"stops":"nostops");
     by[k]=(by[k]||0)+1;}
    return{total:st.trains.length,by,
     nostops:st.trains.filter(t=>!t.stopsLoader).slice(0,8)
      .map(t=>({originOp:t.originOp,type:t.type,dest:t.dest,no:t.no,note:t.note||""}))};},
+  odakyuSplitSections,odakyuMergeSections,odakyuAppendSupplementStops,odakyuPartHeading,
   jrUtsunomiyaExtendedScreen,jrChuoExtendedScreen,
   stationIndexByName,nearbyMatchStation,nearbyMatchStations,nearbyLineLabel,nearbySelectStations,busStopMatches,busQueryVariants},
  getState:()=>({view,operator,autoRefresh,themePref,lang,busy:busyVisible,busyLabel,refreshing:refreshingUi,manualRefreshing:manualRefreshingUi,

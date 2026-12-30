@@ -343,6 +343,30 @@ const report = await page.evaluate(() => {
     'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe two live two supp', merged6.length, 2);
 
+  // 補完キャッシュ同期参照: 更新時に補完列車が消えて再表示されないよう
+  // 当バケット／前バケットの未発車分を初回描画へ合流できること
+  {
+    const bucket = Math.floor(Date.now() / 300000);
+    const keyPrev = A.supplementCacheKey('metro', hanzomon, oshiage, 'up', bucket - 1);
+    A.timetableSupplementCache.set(keyPrev, [
+      { time: hm(-30), type: '急行', dest: '中央林間', no: '901' },
+      { time: hm(20), type: '急行', dest: '中央林間', no: '902' },
+    ]);
+    const peeked = A.peekTimetableSupplement('metro', hanzomon, oshiage, 'up');
+    eq('peek prev bucket keeps future only', peeked.length, 1);
+    eq('peek prev bucket entry', peeked[0] && peeked[0].no, '902');
+    const keyCur = A.supplementCacheKey('metro', hanzomon, oshiage, 'up', bucket);
+    A.timetableSupplementCache.set(keyCur, [
+      { time: hm(25), type: '急行', dest: '中央林間', no: '903' },
+    ]);
+    const peeked2 = A.peekTimetableSupplement('metro', hanzomon, oshiage, 'up');
+    eq('peek current bucket preferred', peeked2[0] && peeked2[0].no, '903');
+    A.timetableSupplementCache.delete(keyPrev);
+    A.timetableSupplementCache.delete(keyCur);
+    eq('peek empty when no cache',
+      A.peekTimetableSupplement('metro', hanzomon, oshiage, 'up').length, 0);
+  }
+
   // 11. 発車順: 時刻付き補完が近接在線より前に来ない
   const list = [
     { t: { no: 'a', type: '各駅停車', dest: '池袋', delay: 0 }, idx: 10, depTime: '13:25' },
@@ -436,6 +460,51 @@ const report = await page.evaluate(() => {
   const mgExp = patNames('tokyu',
     { originOp: 'tokyu', type: '急行', dest: '浦和美園', up: true, posByLine: {} }, mgLine);
   ok('pattern mg express saitama', mgExp && mgExp[mgExp.length - 1] === '浦和美園');
+  // 小田急分割列車（はこね／えのしま）: 共通区間＋行き先ごとの区間表示。
+  // 公式詳細は先頭編成=共通+箱根側（小田原まで）、後続編成=相模大野から江ノ島側。
+  const st = (code, name, t) => ({ station_code: code, station_name: name, arrive_time: t, passed: null });
+  const splitDetails = [
+    { train_name: 'はこね37号(まえ6両)', final_destination_name: '箱根湯本',
+      arrive_times: [st('001', '新宿', 44400), st('023', '新百合ヶ丘', 45595),
+        st('028', '相模大野', 46200), st('047', '小田原', 48870)] },
+    { train_name: 'えのしま37号(うしろ4両)', final_destination_name: '片瀬江ノ島',
+      arrive_times: [st('028', '相模大野', 46485), st('055', '大和', 46845),
+        st('063', '藤沢', 47820), st('066', '片瀬江ノ島', 48485)] }];
+  // ロマンスカー停車駅案内による箱根湯本補完
+  const added = A.odakyuAppendSupplementStops(splitDetails, [
+    { train_name: 'はこね37号(まえ6両)', final_destination_name: '箱根湯本',
+      schedules: [st('047', '小田原', 48870), st('089', '箱根湯本', 49705)] },
+    { train_name: 'えのしま37号(うしろ4両)', final_destination_name: '片瀬江ノ島',
+      schedules: [st('023', '新百合ヶ丘', 45595), st('066', '片瀬江ノ島', 48485)] }],
+    (p) => p.arrive_times, (p, stops) => { p.arrive_times = stops; });
+  eq('odakyu split supplement added', added, 1);
+  const secs = A.odakyuSplitSections(splitDetails);
+  eq('odakyu split sections', secs.length, 3);
+  ok('odakyu split common', secs[0].heading.includes('共通区間')
+    && secs[0].stops.map((s) => s.station_name).join() === '新宿,新百合ヶ丘');
+  ok('odakyu split hakone', secs[1].heading.includes('箱根湯本行き')
+    && secs[1].stops[0].station_name === '相模大野'
+    && secs[1].stops.at(-1).station_name === '箱根湯本'
+    && secs[1].stops.at(-1).arrive_time === 49705);
+  ok('odakyu split enoshima', secs[2].heading.includes('片瀬江ノ島行き')
+    && secs[2].stops.at(-1).station_name === '片瀬江ノ島');
+  // 補完なしでも注記は編成ごとの行き先で出る（片瀬江ノ島の後に箱根注記を出さない）
+  ok('odakyu truncation per part',
+    A.truncationNoticeHtml('小田原', '箱根湯本').includes('箱根湯本行き')
+    && A.truncationNoticeHtml('片瀬江ノ島', '片瀬江ノ島') === '');
+  // 併結列車: 自編成・相手編成・共通区間
+  const mergeSecs = A.odakyuMergeSections(
+    { train_name: '', final_destination_name: '新宿', _heading: 'えのしま34号・新宿行き',
+      // 公式詳細が併結駅で打ち切られる形（共通区間は相手編成側から取る）
+      arrive_times: [st('066', '片瀬江ノ島', 45800), st('028', '相模大野', 47420)] },
+    { train_name: '', final_destination_name: '新宿', _heading: 'はこね34号・新宿行き',
+      arrive_times: [st('047', '小田原', 44640), st('028', '相模大野', 47540),
+        st('001', '新宿', 49500)] }, '相模大野');
+  ok('odakyu merge sections', mergeSecs && mergeSecs.length === 3
+    && mergeSecs[0].stops.at(-1).station_name === '相模大野'
+    && mergeSecs[1].stops[0].station_name === '小田原'
+    && mergeSecs[2].heading.includes('共通区間')
+    && mergeSecs[2].stops.at(-1).station_name === '新宿');
   return ng;
 });
 // 駅選択: 自社駅のみ + 自動更新再描画でスクロール保持（メトロ）
