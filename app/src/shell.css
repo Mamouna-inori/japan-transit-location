@@ -557,6 +557,9 @@ table.detail .late,table.detail .suspend{color:var(--md-error);font-weight:700}
 .tl-row .tag.next-tag{background:var(--dads-blue-900);color:#fff;font-weight:700}
 .dir-label span{background:var(--dads-gray-900);color:#fff;border-radius:8px;
   padding:8px 16px;font-size:14px;font-weight:700;line-height:1.5}
+/* 上部方面表示はstickyヘッダ（.loc-head）内に入れて常時表示する。
+   ヘッダ外のsticky top:8pxではヘッダの下に潜ってスクロールで消えていた */
+.loc-head .dir-label.top{margin:4px 0 6px}
 .delay-pill{background:var(--dads-red-800);color:#fff;border-radius:8px;
   padding:2px 8px;font-size:14px;font-weight:700;line-height:1.5}
 .seat.ok{color:var(--dads-green-800)}

@@ -21,16 +21,33 @@ export function Segmented({ options, value, onChange, label, scrollable }) {
   useEffect(() => {
     if (!scrollable || !boxRef.current) return;
     const el = boxRef.current.querySelector('[aria-pressed="true"]');
-    if (el) el.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (el) {
+      /* ページ全体を縦スクロールさせないよう、タブ列の中だけ横に寄せる */
+      const box = boxRef.current;
+      box.scrollLeft = el.offsetLeft - (box.clientWidth - el.offsetWidth) / 2;
+    }
   }, [value, scrollable]);
   return (
-    <Box ref={boxRef} sx={{ px: 2, pt: 1, pb: 0 }}>
+    <Box ref={boxRef} sx={{
+      px: 2, pt: 1, pb: scrollable ? 1 : 0,
+      /* 地域タブ等は改行せず1列で横スクロール（2027-01-01指摘。
+         以前はscrollableでもflexWrap:wrapで2段に折れていた）。
+         スクロールできることが分かるよう細いスクロールバーを出す。 */
+      ...(scrollable ? {
+        overflowX: 'auto', overflowY: 'hidden',
+        scrollbarWidth: 'thin',
+        '&::-webkit-scrollbar': { height: 6 },
+        '&::-webkit-scrollbar-thumb': {
+          backgroundColor: 'var(--md-outline, #888)', borderRadius: 3,
+        },
+      } : {}),
+    }}>
       {/* DADS「タブ」: Gray-420枠・選択時は上辺6px key-900＋太字（テーマ側で定義） */}
       <ToggleButtonGroup
         exclusive fullWidth={!scrollable} value={value} aria-label={label || '路線'}
         onChange={(_, v) => { if (v != null) onChange?.(v); }}
         sx={{
-          ...(scrollable ? { flexWrap: 'wrap' } : {}),
+          ...(scrollable ? { flexWrap: 'nowrap', width: 'max-content', minWidth: '100%' } : {}),
           '& .MuiToggleButton-root': {
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
             marginLeft: '-1px !important',

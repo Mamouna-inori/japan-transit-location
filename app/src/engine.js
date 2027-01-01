@@ -2014,7 +2014,22 @@ function destNumKeio(name){name=formalDest(name);
  const tc=Object.keys(TOEI_STATIONS).find(c=>normStationName(TOEI_STATIONS[c])===n);
  if(tc)return numBadgeHtml(tc,TOEI_DARK);
  return globalDestNum(name,["toei","keio"],["toei:3"]);}
+/* 新幹線には駅ナンバリングが振られていない。行先・停車駅・駅行で
+   同名在来線駅の記号（新大阪A46・三島CA02・新函館北斗H70等）を
+   借りて表示しない（2026-12-30 Ogawa指示）。 */
+const SHINKANSEN_TRAIN_TYPE_RE=/^(のぞみ|ひかり|こだま|みずほ|さくら|つばめ|はやぶさ|こまち|はやて|やまびこ|なすの|つるぎ|はくたか|かがやき|あさま|とき|たにがわ|新幹線|北海道新幹線)$/;
+const JR_SHINKANSEN_SCREEN_IDS=new Set(["88","90-1","86-1","89","87"]);
+function isShinkansenContext(t,lineOrScr){
+ if(lineOrScr&&(lineOrScr.id==="shinkansen"
+   ||JR_SHINKANSEN_SCREEN_IDS.has(String(lineOrScr.id||""))
+   ||/新幹線/.test(lineOrScr.name||"")))return true;
+ if(!t)return false;
+ if(t.posByLine&&t.posByLine.shinkansen!=null)return true;
+ if(/新幹線/.test(t.lineName||""))return true;
+ const type=String(t.typeFull||t.type||t.typeAbbr||"").replace(/[\s　]/g,"");
+ return SHINKANSEN_TRAIN_TYPE_RE.test(type);}
 function destNumJr(name,scr,lineColor,train){
+ if(isShinkansenContext(train,scr))return "";
  const air=airportDestNumHtml(name,["jr"]);
  if(air)return air;
  /* 小田急式の略称展開（大野→相模大野、湯本→箱根湯本）をJR行先に
@@ -2658,8 +2673,8 @@ function renderOdakyuLocation(keepScroll=true){
   ${muiHtml("segmented",{label:"路線",value:lineTab,
     options:LINES.map((l,i)=>({value:i,label:l.name}))},
     v=>{lineTab=+v;renderLocation(false);centerStation(true);})}
-  ${updatedAt?`<p class="updated">${updatedAt} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>新宿方面</span></div>
+  ${updatedAt?`<p class="updated">${updatedAt} 現在</p>`:""}
+  <div class="dir-label top"><span>新宿方面</span></div></div>
   <div class="loc-wrap" style="height:${list.length*ROW_H+LOC_PAD*2}px">
    <div class="loc-line"></div><div class="loc-rows">${rows}</div>${cards}
   </div>
@@ -3522,7 +3537,8 @@ function shortBranchLabel(label,withDir){
  else core=core.split("・")[0];
  /* 会社名除去で「相鉄線直通」→「線直通」のように路線名が壊れる場合は除去しない */
  const stripCompany=t=>{const u=t.trim().replace(/^(JR東日本|JR西日本|JR東海|JR北海道|JR四国|JR九州|JR|東京メトロ|都営|東急|小田急|相鉄|東武|西武|京成|京急|阪急|阪神|近鉄|南海|名鉄|京阪)/,"");
-  return(!u||u.startsWith("線"))?t.trim():u;};
+  /* 西武有楽町線→有楽町線のように他社路線名と紛れる場合は会社名を残す */
+  return(!u||u.startsWith("線")||u==="有楽町線"||u==="副都心線")?t.trim():u;};
  core=stripCompany(core).replace(/各駅停車$/,"各停").replace(/直通$/,"");
  dir=stripCompany(dir);
  if(withDir&&dir&&dir!==core)return core+"・"+dir+"方面";
@@ -3533,6 +3549,46 @@ function throughPillsHtml(op,line,station,extraByDir){
     北綾瀬支線への分岐ピルを出す。 */
  if(op==="metro"&&line==="tozai")return extraByDir?branchStackHtml(extraByDir):"";
  let links=throughLinksFor(op,line,station);
+ /* 直通画面では他社区間の駅行にも分岐がある（副都心線画面の日吉→
+    新横浜線、東横線画面の小竹向原→西武線等）。台帳のfromLineは
+    区間会社の路線IDのため画面IDと一致せずピルが出なかった
+    （2027-01-01実機指摘）。駅の区間会社と台帳のfromOpが一致する
+    リンクも拾う。直通接続済み区間は下のpartners除外で消える。 */
+ try{
+  const cur0=GEN_OPS.includes(op)
+   ?genLines(op).find(l=>String(l.id)===String(line)):null;
+  const stRow=cur0?.stations.find(s=>normStationName(s[2])===normStationName(station));
+  const secOp=stRow?sectionOpFromLabel(stRow[4]):"";
+  if(secOp){
+   const seen=new Set(links.map(e=>[e.toOp,e.toLine,e.toStation].join("|")));
+   const curNames=new Set(cur0.stations.map(s=>normStationName(s[2])));
+   const secLabel=String(stRow[4]||"").replace(/^(東京メトロ|東急|西武|東武|相鉄|京王|小田急|京成|京急)/,"");
+   for(const e of THROUGH_LINKS){
+    if(e.fromOp!==secOp)continue;
+    if(normStationName(e.fromStation)!==normStationName(station))continue;
+    const k=[e.toOp,e.toLine,e.toStation].join("|");
+    if(seen.has(k))continue;
+    /* 遷移先画面の駅の大半が今の画面に既に含まれる場合は同一画面への
+       冗長リンク（副都心線・西武直通画面→副都心線画面等）なので出さない */
+    try{
+     const dest=GEN_OPS.includes(e.toOp)
+      ?genLines(e.toOp).find(l=>String(l.id)===String(e.toLine)):null;
+     if(dest&&dest.stations.length){
+      const hit=dest.stations.filter(s=>curNames.has(normStationName(s[2]))).length;
+      /* 直通画面同士は相手区間が重なるのが普通なので、同社の画面違いは
+         半分超、他社はほぼ全体が含まれる場合だけ冗長として落とす */
+      if(hit/dest.stations.length>(e.toOp===op?0.5:0.85))continue;}
+     /* 自社区間では、駅行の区間路線名と台帳fromLineの路線が一致する
+        ものだけ拾う（目黒線画面の日吉に東横線ピルを増やさない。
+        みなとみらい線画面の日吉は東横線区間なので新横浜線ピルは出る） */
+     if(secOp===op&&secLabel){
+      const from=genLines(secOp).find(l=>String(l.id)===String(e.fromLine));
+      const fromName=String(from?.name||"").split("（")[0]
+       .replace(/^(東京メトロ|東急|西武|東武|相鉄|京王|小田急|京成|京急)/,"");
+      if(fromName&&!fromName.includes(secLabel)&&!secLabel.includes(fromName))continue;}
+    }catch(_){}
+    seen.add(k);links.push(e);}}
+ }catch(_){}
  if(op==="metro"&&line==="chiyoda")
   links=links.filter(e=>
    (["新百合ヶ丘","相模大野","伊勢原"].includes(station)&&e.toOp==="odakyu")||
@@ -5422,8 +5478,8 @@ function renderKeioLocation(keepScroll=true){
     options:KEIO_LINES.slice(0,3).map(l=>({value:l.id,label:l.name}))},
     v=>{keioLine=v;store.set("keioLine",keioLine);updateAppBar();renderKeioLocation(false);centerKeioStation(true);})}
   ${!KEIO_LINES.slice(0,3).some(l=>l.id===keioLine)?`<p class="updated" style="text-align:left;padding-left:16px">表示中：${line.name}</p>`:""}
-  ${keioUpdated?`<p class="updated">${keioUpdated} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>${line.upLabel}</span></div>
+  ${keioUpdated?`<p class="updated">${keioUpdated} 現在</p>`:""}
+  <div class="dir-label top"><span>${line.upLabel}</span></div></div>
   <div class="loc-wrap" style="height:${line.stations.length*ROW_H+LOC_PAD*2}px">
    <div class="loc-line" style="background:${keioLineColor()}"></div>${toeiSeg}<div class="loc-rows">${rows}</div>${cards}${toeiCards}</div>
   <div class="dir-label bottom"><span>${line.downLabel}</span></div>
@@ -6351,8 +6407,8 @@ function renderJrLocation(keepScroll=true){
    ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,sub)}
   </button>`;}).join("")).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${jrBanner()}
-  ${jrUpdated?`<p class="updated">${jrUpdated} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>${esc(jrDirLabel("up"))}</span></div>
+  ${jrUpdated?`<p class="updated">${jrUpdated} 現在</p>`:""}
+  <div class="dir-label top"><span>${esc(jrDirLabel("up"))}</span></div></div>
   <div class="loc-wrap" style="height:${(loop?nSt*3:scr.stations.length)*ROW_H+LOC_PAD*2}px">
    <div class="loc-line" style="background:#${esc(scr.color||"009e60")}"></div>${jrParallelLines(scr,loop)}
    <div class="loc-rows">${rows}</div>${cards}</div>
@@ -6722,8 +6778,8 @@ function renderToeiLocation(keepScroll=true){
    ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,`<div class="sub">${trainIconSvg()}${cardPeopleHtml(0)}${womenBadgeHtml({op:"toei",lineName:typeof l!=="undefined"&&l?l.name:"都営新宿線",type:t.type,dest:t.dest})}</div>`)}
   </button>`;}).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${toeiBanner()}
-  ${toeiUpdated?`<p class="updated">${toeiUpdated} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>${esc(toeiDirLabel("up"))}</span></div>
+  ${toeiUpdated?`<p class="updated">${toeiUpdated} 現在</p>`:""}
+  <div class="dir-label top"><span>${esc(toeiDirLabel("up"))}</span></div></div>
   <div class="loc-wrap" style="height:${l.stations.length*ROW_H+LOC_PAD*2}px">
    <div class="loc-line" style="background:${l.color}"></div>
    <div class="loc-rows">${rows}</div>${cards}</div>
@@ -7173,8 +7229,8 @@ function renderSotetsuLocation(keepScroll=true){
    ${layers}${delay}${count}${trainCardBodyHtml(screenUp,band,`<div class="sub">${trainIconSvg()}${cardPeopleHtml(0)}${womenBadgeHtml({op:"sotetsu",lineName:l.name,type:t.typeFull||t.type,dest:t.dest,cars:t.cars})}</div>`)}
   </button>`;}).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${sotetsuBanner()}
-  ${sotetsuUpdated?`<p class="updated">${sotetsuUpdated} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>${esc(l.id===3?"目黒方面":sotetsuDirLabel("up"))}</span></div>
+  ${sotetsuUpdated?`<p class="updated">${sotetsuUpdated} 現在</p>`:""}
+  <div class="dir-label top"><span>${esc(l.id===3?"目黒方面":sotetsuDirLabel("up"))}</span></div></div>
   <div class="loc-wrap" style="height:${l.stations.length*ROW_H+LOC_PAD*2}px">
    <div class="loc-line" style="background:${l.color}"></div>
    <div class="loc-rows">${rows}</div>${cards}</div>
@@ -7996,13 +8052,16 @@ function tokyuLines(){
   if(l.id==="sh"){
    const ebina=segStations("sotetsu","1","二俣川","海老名","相鉄本線","#009ad6");
    const shonandai=[...segStations("sotetsu","2","二俣川","湘南台","相鉄いずみ野線","#009ad6")];
-   return{...l,name:"東急新横浜線（相鉄線直通・海老名方面）",stations:[
+   /* 2系統を配列で返す。オブジェクトをカンマで並べると後者だけが
+      返り、海老名方面画面（sh）が路線一覧から消えて東横線の日吉
+      リンク先が解決できなくなる（2027-01-01実機指摘） */
+   return[{...l,name:"東急新横浜線（相鉄線直通・海老名方面）",stations:[
      ...ownSeg(l),...dropFirst(ebina)],
     partners:[{op:"sotetsu",lines:["1"],min:l.stations.length-1},
      {op:"metro",lines:["namboku"],max:0}]},
    {...l,id:"sh-shonandai",name:"東急新横浜線（相鉄線直通・湘南台方面）",stations:[
      ...ownSeg(l),...dropFirst(shonandai)],
-    partners:[{op:"sotetsu",lines:["2"],min:l.stations.length-1}]};}
+    partners:[{op:"sotetsu",lines:["2"],min:l.stations.length-1}]}];}
   return{...l,stations:ownSeg(l)};});
  /* shは2系統に分けるため配列を平坦化する */
  tokyuLinesCache=lines.flat();return tokyuLinesCache;}
@@ -8230,6 +8289,7 @@ function genStation(op,line){const st=genEnsure(op);line=line||genLine(op);
 function genDirLabel(op,dir,line){line=line||genLine(op);
  return displayDest(dir==="up"?line.stations[0][2]:line.stations[line.stations.length-1][2])+"方面";}
 function genNumHtml(st,line,cls=""){
+ if(isShinkansenContext(null,line))return "";
  return st&&st[1]?numBadgeHtml(st[1],st[3]||(line?line.color:"#888"),cls,
   st[5]||(line?line.numScope||"":"")):"";}
 function genNormName(s){return normStationName(s);}
@@ -8264,8 +8324,14 @@ function genTrainIdx(t,line){
  if(line.ownOffset!=null&&t.posByLine&&t.posByLine[line.ownId||line.id]!=null)
   return t.posByLine[line.ownId||line.id]+line.ownOffset;
  if(t.posByLine&&t.posByLine[line.id]!=null)return t.posByLine[line.id];
- const fromI=genStationIdxById(line,t.fromId)??genStationIdxByName(line,t.posFromName||t.fromName);
- const toI=genStationIdxById(line,t.toId)??genStationIdxByName(line,t.posToName||t.toName);
+ /* 位置が別路線用に確定している列車はこの画面に置かない。
+    新幹線列車（posByLine:shinkansen、fromName=始発駅）が始発駅名の
+    一致で東海道線東京駅付近に37本重なって混入していた（2026-12-30）。
+    fromNameは始発駅であって現在位置ではないため、位置解決には
+    posFromName/posToName（現在区間）だけを使う。 */
+ if(t.posByLine&&Object.keys(t.posByLine).length)return null;
+ const fromI=genStationIdxById(line,t.fromId)??genStationIdxByName(line,t.posFromName);
+ const toI=genStationIdxById(line,t.toId)??genStationIdxByName(line,t.posToName);
  if(fromI!=null&&toI!=null)return fromI===toI?fromI:(fromI+toI)/2;
  if(toI!=null)return toI+(t.up?0.5:-0.5);
  if(fromI!=null)return fromI+(t.up?-0.5:0.5);
@@ -8363,6 +8429,16 @@ function routeSequences(){
  return seqs;}
 function routeNumberingForStops(stops,ctx={}){
  const names=(stops||[]).map(s=>typeof s==="string"?s:(s&&s.name)||"");
+ /* 新幹線の停車駅には在来線記号を付けない。空コードのオブジェクトを
+    返し、呼び出し側の全体引きフォールバックにも落とさない。 */
+ if(isShinkansenContext(ctx.train,ctx.line)
+   ||JR_SHINKANSEN_SCREEN_IDS.has(String(ctx.lineId||""))
+   ||JR_SHINKANSEN_SCREEN_IDS.has(String(ctx.originLine||""))
+   ||String(ctx.lineId||"")==="shinkansen"
+   ||String(ctx.originLine||"")==="shinkansen")
+  return names.map(()=>({code:"",color:(ctx.line&&ctx.line.color)||"#0072bc",
+   scope:"",img:"",seqOp:ctx.op||"",seqLineId:String(ctx.lineId||""),
+   seqName:"",matched:0,score:0}));
  const keys=names.map(n=>[genNormName(n),transferKey(n)]);
  const train=ctx.train||null;
  const origin=ctx.originOp||trainOriginOp(train,ctx.op||"");
@@ -8471,6 +8547,7 @@ function routeNumberingForStops(stops,ctx={}){
    seqOp:best.seq.op,seqLineId:best.seq.lineId,seqName:best.seq.name,
    matched:best.matched,score:best.local};});}
 function genDestNum(op,line,dest,t){
+ if(isShinkansenContext(t,line))return "";
  const air=airportDestNumHtml(dest,[trainOriginOp(t,op),op]);
  if(air)return air;
  /* 行先不明で方面表示（羽田空港方面等）に落ちる列車も、表示行先と
@@ -8952,7 +9029,15 @@ function patternStopsForTrain(op,t,line){
    if(!patternTypesOf(p).includes(typeKey))continue;
    const ds=patternDayState(p,t,now);
    if(!ds.applicable)continue;
-   const present=[...new Set(p.stops
+   /* 東武・西武パターンの「池袋」は地上終点で、地下鉄池袋（Y09/F09）と
+      同名一致させると直通列車の停車駅列が和光市〜池袋を全駅通過で
+      伸びてしまう（2027-01-01実機指摘）。画面の池袋がメトロ区間なら
+      パターン側の池袋は画面内に無いものとして扱う。地下鉄池袋に停まる
+      種別はメトロ側パターンが池袋を持つ。 */
+   const present=[...new Set(p.stops.filter(name=>
+     !(name==="池袋"&&(p.op==="tobu"||p.op==="seibu")
+      &&(()=>{const i=nameToIdx.get(genNormName(name));
+       return i!=null&&sectionOpFromLabel(line.stations[i][4])==="metro";})()))
     .map(name=>nameToIdx.get(genNormName(name))).filter(i=>i!=null))];
    if(present.length<2)continue;
    candidates.push({p,ds,present,
@@ -9071,6 +9156,46 @@ function patternPassesStation(op,t,line,stIdx){
  const[lo,hi]=pat.patternRange;
  if(stIdx<lo||stIdx>hi)return false;
  return !pat.patternFilterIdx.has(stIdx);}
+/* 公式詳細が停車駅だけを返す事業者（東急planning・メトロ詳細等）では
+   通過駅が停車駅リストに出ない（2027-01-01実機指摘: 副都心線画面の
+   東急特急789-141で中目黒・自由が丘・武蔵小杉…だけ表示）。
+   連続する停車駅がどちらも現在画面の駅列にあり、その間の駅が
+   両端どちらかの区間会社に属する場合だけ、間の駅を通過として補う。
+   時刻は付けない（推測表示しない）。通過行を既に含む取得元
+   （西武・京王・相鉄・JR等）の欠落は経路分岐の可能性があるため補わない。 */
+function insertPassingStops(stops,line){
+ if(!stops||stops.length<2||!line||!line.stations)return stops;
+ if(stops.some(x=>x.passing))return stops;
+ const idxOf=stops.map(x=>{
+  const i=line.stations.findIndex(s=>genNormName(s[2])===genNormName(x.name));
+  return i>=0?i:null;});
+ /* 進行方向は画面内停車駅の並びの多数決で決める（環状線の折り返し等で
+    逆向きに補わない） */
+ let pos=0,neg=0;
+ for(let i=1;i<idxOf.length;i++){
+  if(idxOf[i]==null||idxOf[i-1]==null)continue;
+  if(idxOf[i]>idxOf[i-1])pos++;else if(idxOf[i]<idxOf[i-1])neg++;}
+ if(!pos&&!neg)return stops;
+ const dir=pos>=neg?1:-1;
+ const secOp=i=>sectionOpFromLabel(line.stations[i][4]);
+ const out=[];
+ for(let i=0;i<stops.length;i++){
+  out.push(stops[i]);
+  if(i+1>=stops.length)break;
+  const a=idxOf[i],b=idxOf[i+1];
+  if(a==null||b==null)continue;
+  const gap=(b-a)*dir-1;
+  if(gap<1||gap>30)continue;
+  const ends=new Set([secOp(a),secOp(b)].filter(Boolean));
+  let ok=true;
+  for(let j=a+dir;j!==b;j+=dir){
+   const so=secOp(j);
+   if(so&&ends.size&&!ends.has(so)){ok=false;break;}}
+  if(!ok)continue;
+  for(let j=a+dir;j!==b;j+=dir){
+   const s=line.stations[j];
+   out.push({name:s[2],num:s[1]||"",time:"",plan:"",passing:true});}}
+ return out;}
 async function genLoadStops(op,t,line){
  const st=genEnsure(op);
  const cacheKey=t.key+"|"+(line?line.id:"");
@@ -9082,7 +9207,7 @@ async function genLoadStops(op,t,line){
    /* 詳細取得の一時失敗で停車駅が空のままにならないよう1回だけ再試行 */
    await new Promise(r=>setTimeout(r,600));
    try{stops=await t.stopsLoader(line);}catch(e){stops=null;}}}
- if(stops)stops=genStopsFromList(stops,line,op);
+ if(stops)stops=insertPassingStops(genStopsFromList(stops,line,op),line);
  if(!stops||!stops.length){
   /* 列車別停車駅が無い／取得失敗した列車は種別パターンで停車・通過を出す */
   const pat=patternStopsForTrain(op,t,line);
@@ -11501,8 +11626,8 @@ function renderGenLocation(op,keepScroll=true){
    ${layers}${delay}${count}${trainCardBodyHtml(t.up,band,`<div class="sub">${trainIconSvg()}${cardPeopleHtml(crowdLevelOf(t))}${womenBadgeHtml({op:trainOriginOp(t,op),lineName:line.name,type:t.type,dest:t.dest,cars:t.cars})}</div>`)}
   </button>`;}).join("");
  pane.innerHTML=`<div class="loc-head">${operatorSwitchHtml()}${genBanner(op)}
-  ${st.updated?`<p class="updated">${st.updated} 現在</p>`:""}</div>
-  <div class="dir-label top"><span>${esc(genDirLabel(op,"up",line))}</span></div>
+  ${st.updated?`<p class="updated">${st.updated} 現在</p>`:""}
+  <div class="dir-label top"><span>${esc(genDirLabel(op,"up",line))}</span></div></div>
   <div class="loc-wrap" style="height:${line.stations.length*ROW_H+LOC_PAD*2}px">
    <div class="loc-line" style="background:${line.color}"></div>${segHtml}
    <div class="loc-rows">${rows}</div>${cards}</div>
@@ -11803,11 +11928,11 @@ window.closeSheet=closeSheet;
 window.__trainApp={
  setView,showHome,showLines,setOperator,refresh,cycleTheme,setAuto,navigateThrough,setLang,
  audit:{transferEntries,transferKey,extraNumberingImg,numBadgeHtml,sectionTitleHtml,
-  destNumOdakyu,destNumKeio,destNumJr,destNumToei,destNumSotetsu,genDestNum,sectionNumHtml,sotetsuStationNum,sotetsuStationNumHtml,sotetsuRouteHint,globalDestNum,
+  destNumOdakyu,destNumKeio,destNumJr,destNumToei,destNumSotetsu,genDestNum,isShinkansenContext,sectionNumHtml,sotetsuStationNum,sotetsuStationNumHtml,sotetsuRouteHint,globalDestNum,
   operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,typeNameHtml,typeChipHtml,jrTypeStyle,sotetsuTypeStyle,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
-  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,
+  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,insertPassingStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,
   peekTimetableSupplement,supplementCacheKey,timetableSupplementCache,
   genStopsSummary:(op)=>{const st=genEnsure(op);const by={};
    for(const t of st.trains){const k=(t.originOp||op)+"/"+(t.stopsLoader?"stops":"nostops");

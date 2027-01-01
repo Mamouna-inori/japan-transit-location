@@ -505,6 +505,105 @@ const report = await page.evaluate(() => {
     && mergeSecs[1].stops[0].station_name === '小田原'
     && mergeSecs[2].heading.includes('共通区間')
     && mergeSecs[2].stops.at(-1).station_name === '新宿');
+  // 新幹線が在来線画面に混入しない（2026-12-30: 東海道線東京駅に37本）。
+  // 位置が別路線用に確定した列車は始発駅名の一致で置かず、
+  // 新幹線画面では従来どおり位置が引けること。始発駅名だけの列車も置かない。
+  const tkLine = A.genLines('jrcentral').find((l) => l.id === 'tokaido-tokyo-kobe');
+  const skLine = A.genLines('jrcentral').find((l) => l.id === 'shinkansen');
+  const nozomi = { originOp: 'jrcentral', type: 'のぞみ', dest: '新大阪',
+    fromName: '東京', up: false, posByLine: { shinkansen: 0 } };
+  ok('shinkansen not on tokaido', A.genTrainIdx(nozomi, tkLine) === null);
+  ok('shinkansen on shinkansen line', A.genTrainIdx(nozomi, skLine) === 0);
+  ok('origin name is not position',
+    A.genTrainIdx({ type: 'のぞみ', dest: '新大阪', fromName: '東京', up: false }, tkLine) === null);
+  // 新幹線にはナンバリングが無いので、行先・停車駅・駅行で同名
+  // 在来線駅の記号（新大阪A46・三島CA02・新函館北斗H70等）を出さない
+  // （2026-12-30 Ogawa指示）。在来線列車の同名行先は従来どおり出す。
+  ok('shinkansen dest no num shin-osaka',
+    A.genDestNum('jrcentral', skLine, '新大阪', nozomi) === '');
+  ok('shinkansen dest no num mishima',
+    A.genDestNum('jrcentral', skLine, '三島',
+      { originOp: 'jrcentral', type: 'こだま', dest: '三島', up: false,
+        posByLine: { shinkansen: 0 } }) === '');
+  ok('shinkansen dest no num supplement',
+    A.genDestNum('jrcentral', skLine, '博多',
+      { originOp: 'jrcentral', type: 'のぞみ', dest: '博多', up: false }) === '');
+  ok('conventional dest num kept mishima',
+    A.genDestNum('jrcentral', tkLine, '三島',
+      { originOp: 'jrcentral', type: '普通', dest: '三島', up: false }) !== '');
+  ok('jr shinkansen dest no num tokyo',
+    A.destNumJr('東京', window.JR_SCREENS['90-1'], '',
+      { typeFull: '新幹線', lineName: '山形新幹線' }) === '');
+  const skStops = ['東京', '品川', '新横浜', '小田原', '熱海', '三島', '静岡',
+    '名古屋', '京都', '新大阪'].map((name) => ({ name }));
+  ok('shinkansen stops no num',
+    A.routeNumberingForStops(skStops,
+      { op: 'jrcentral', line: skLine, train: nozomi })
+      .every((x) => x && x.code === ''));
+  const skStopsHtml = A.genStopsHtml(skStops, skLine, '', '新大阪',
+    { op: 'jrcentral', train: nozomi });
+  ok('shinkansen stops html no conventional num',
+    !/A46|CA02|JT21|JO19|JK20/.test(skStopsHtml));
+  const hkLine = A.genLines('jrhokkaido').find((l) => l.id === '15');
+  ok('hokkaido shinkansen station no num',
+    A.genNumHtml(hkLine.stations[0], hkLine) === '');
+  // 西武の現在区間フォールバック（posFromName/posToName）は維持する
+  const seibuLine = A.genLines('seibu').find((l) => l.id === 'L001');
+  const nerimaIdx = seibuLine.stations.findIndex((s) => s[2] === '練馬');
+  ok('seibu pos fallback kept',
+    A.genTrainIdx({ type: '各駅停車', dest: '池袋', fromName: '飯能',
+      posFromName: '練馬', posToName: '練馬', up: true }, seibuLine) === nerimaIdx);
+  // 通過駅補完（2027-01-01: 副都心線画面の東急特急789-141で通過駅が出ない）。
+  // 停車駅だけの公式詳細でも画面駅列の間の駅を通過として補い、時刻は付けない。
+  const fukuLine = A.genLines('metro').find((l) => l.id === 'fukutoshin');
+  const ltdStops = ['中目黒', '自由が丘', '武蔵小杉', '菊名', '横浜', 'みなとみらい', '元町・中華街']
+    .map((name) => ({ name, time: '14:27', plan: '', passing: false }));
+  const filled = A.insertPassingStops(ltdStops, fukuLine);
+  const filledNames = filled.map((x) => (x.passing ? '(' + x.name + ')' : x.name));
+  ok('passing inserted tokyu ltd',
+    filledNames.join(' ') === '中目黒 (祐天寺) (学芸大学) (都立大学) 自由が丘 (田園調布) (多摩川) (新丸子) 武蔵小杉 (元住吉) (日吉) (綱島) (大倉山) 菊名 (妙蓮寺) (白楽) (東白楽) (反町) 横浜 (新高島) みなとみらい (馬車道) (日本大通り) 元町・中華街');
+  ok('passing no guessed time',
+    filled.filter((x) => x.passing).every((x) => !x.time && !x.plan));
+  // 通過行を既に含む取得元は補わない（経路分岐の欠落を推測しない）
+  ok('passing not inserted when present',
+    A.insertPassingStops([{ name: '中目黒', passing: false },
+      { name: '祐天寺', passing: true }, { name: '自由が丘', passing: false }],
+      fukuLine).length === 3);
+  // 東武直通列車をメトロ画面で見ても地上池袋に一致して
+  // 和光市〜池袋（Y09）が全駅通過にならない（2027-01-01実機指摘）。
+  const yuraLine = A.genLines('metro').find((l) => l.id === 'yurakucho');
+  const tobuRapid = patNames('metro',
+    { originOp: 'tobu', type: '快速急行', dest: '元町・中華街', up: false, posByLine: {} }, yuraLine);
+  ok('tobu pattern ends wakoshi on yurakucho',
+    tobuRapid && tobuRapid[tobuRapid.length - 1] === '和光市'
+    && !tobuRapid.includes('池袋'));
+  const tobuSemi = patNames('metro',
+    { originOp: 'tobu', type: '準急', dest: '新木場', up: false, posByLine: {} }, yuraLine);
+  ok('tobu semiexp metro pattern kept',
+    tobuSemi && tobuSemi.includes('池袋') && tobuSemi[tobuSemi.length - 1] === '新木場');
+  // 東急新横浜線（海老名方面）画面が路線一覧にあること
+  // （カンマ演算子で湘南台方面だけ返り、日吉リンク先が解決できなかった）
+  const shLine = A.genLines('tokyu').find((l) => l.id === 'sh');
+  ok('tokyu sh line exists', !!shLine
+    && shLine.stations.some((s) => s[2] === '日吉')
+    && shLine.stations.some((s) => s[2] === '海老名'));
+  ok('tokyu sh-shonandai line exists',
+    !!A.genLines('tokyu').find((l) => l.id === 'sh-shonandai'));
+  // 分岐ピル: 東横線日吉→新横浜線、副都心線画面の日吉・小竹向原・池袋
+  const pillText = (op, lineId, station) =>
+    A.throughPillsHtml(op, lineId, station).replace(/<[^>]+>/g, ' ');
+  ok('pill ty hiyoshi sh', /新横浜線方面/.test(pillText('tokyu', 'ty', '日吉')));
+  ok('pill fukutoshin hiyoshi sh',
+    /新横浜線方面/.test(pillText('metro', 'fukutoshin', '日吉')));
+  ok('pill fukutoshin kotak seibu',
+    /西武有楽町線方面/.test(pillText('metro', 'fukutoshin', '小竹向原')));
+  // 西武直通画面は西武区間を同一画面に含むため小竹向原→西武ピルは冗長で出さない
+  ok('pill fukutoshin-seibu kotak no redundant seibu',
+    !/西武有楽町線方面/.test(pillText('metro', 'fukutoshin-seibu', '小竹向原')));
+  ok('pill mg hiyoshi no toyoko transfer',
+    !/東横線方面/.test(pillText('tokyu', 'mg', '日吉')));
+  ok('pill fukutoshin-seibu hiyoshi sh',
+    /新横浜線方面/.test(pillText('metro', 'fukutoshin-seibu', '日吉')));
   return ng;
 });
 // 駅選択: 自社駅のみ + 自動更新再描画でスクロール保持（メトロ）
