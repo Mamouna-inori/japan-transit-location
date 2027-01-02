@@ -7,10 +7,20 @@
    公式 https://www.enoden-location.jp/Home/TrainList?mode=1
    （Referer必須・CORSなし→Worker /enoden/trains 中継）。
    point_y は約61.5px刻みグリッド（偶数スロット=駅、奇数=駅間）。
-   行先・種別・遅延は公式データに無い。行先は「○○方面行」で表示する。
+   行先・種別・遅延は公式データに無い。
    main/sub は編成単位の車両情報（no=編成識別番号、type=形式）。
    公式JSの前後判定から main=藤沢方編成、sub=鎌倉方編成（併結時のみ）。
-   形式は公式データそのまま表示し、無い場合は推測しない。 */
+   形式は公式データそのまま表示し、無い場合は推測しない。
+
+   時刻表照合（2027-01-02）: 公式データの retsuBng は時刻表の列車番号と
+   一致する（実測: 22:50時点で 343=藤沢22:24発が七里ヶ浜〜稲村ヶ崎間、
+   344=鎌倉22:39発が稲村ヶ崎、345=藤沢22:50発が藤沢）。
+   下記時刻表は全日共通ダイヤ（2025-03-15修正分。藤沢発5:36〜23:42、
+   鎌倉発5:20〜23:38、日中14分間隔、途中止まりは江ノ島・極楽寺）を
+   列車番号ごとに保持する。照合は番号一致に加え、現在位置と所定位置の
+   時刻差が±12分以内の場合だけ行先・時刻を「推定」として出す。
+   合わない場合（遅延・臨時ダイヤ・時刻表改正後など）は従来どおり
+   「○○方面行」のみとし、推測表示しない。 */
 const ENODEN_STATIONS=["藤沢","石上","柳小路","鵠沼","湘南海岸公園","江ノ島",
  "腰越","鎌倉高校前","七里ヶ浜","稲村ヶ崎","極楽寺","長谷","由比ヶ浜",
  "和田塚","鎌倉"];
@@ -18,12 +28,108 @@ export const ENODEN_LINES=[{id:"enoden",name:"江ノ島電鉄線",symbol:"EN",
  color:"#009944",stations:ENODEN_STATIONS.map((n,i)=>
   ["EN"+String(i+1).padStart(2,"0"),"EN"+String(i+1).padStart(2,"0"),n,
    "#009944","江ノ島電鉄線"])}];
-export function enodenTrains(data){
+/* 時刻表: [列車番号, 始発駅index, 始発時刻(分), 各駅オフセット(分,駅index順。
+   null=運転なし)]。時刻は発時刻（終着駅は着時刻）。 */
+const EN_DOWN_REG=[0,1,3,5,8,13,15,17,20,27,30,33,35,36,37];
+const EN_UP_REG=[37,36,34,33,29,28,22,20,16,13,7,4,3,1,0];
+function enTrip(no,fromIdx,startMin,offsets){
+ return{no:String(no),up:fromIdx>7,fromIdx,
+  stops:offsets.map((o,i)=>o==null?null:{idx:i,min:startMin+o})
+   .filter(Boolean)
+   .sort((a,b)=>fromIdx>7?b.idx-a.idx:a.idx-b.idx)};}
+const ENODEN_TRIPS=[];
+{const H=(h,m)=>h*60+m;
+ /* 下り（鎌倉方面・奇数） */
+ ENODEN_TRIPS.push(enTrip(81,5,H(5,10),
+  [null,null,null,null,null,0,2,4,7,12,14,16,18,19,21]));
+ ENODEN_TRIPS.push(enTrip(83,5,H(5,23),
+  [null,null,null,null,null,0,2,4,7,13,16,18,20,21,23]));
+ for(let no=201;no<=333;no+=2)
+  ENODEN_TRIPS.push(enTrip(no,0,H(5,36)+14*((no-201)/2),EN_DOWN_REG));
+ ENODEN_TRIPS.push(enTrip(71,0,H(21,14),
+  [0,1,3,5,8,13,15,17,20,25,27,null,null,null,null]));
+ for(let no=335;no<=339;no+=2)
+  ENODEN_TRIPS.push(enTrip(no,0,H(21,28)+14*((no-335)/2),EN_DOWN_REG));
+ ENODEN_TRIPS.push(enTrip(341,0,H(22,10),
+  [0,1,3,5,8,13,15,17,20,28,30,34,35,37,38]));
+ ENODEN_TRIPS.push(enTrip(343,0,H(22,24),
+  [0,1,3,5,8,11,14,16,19,26,28,31,32,34,35]));
+ ENODEN_TRIPS.push(enTrip(345,0,H(22,50),
+  [0,1,3,5,8,13,15,17,20,26,29,32,33,35,36]));
+ ENODEN_TRIPS.push(enTrip(347,0,H(23,16),
+  [0,1,3,5,8,11,14,16,19,23,25,28,29,31,32]));
+ ENODEN_TRIPS.push(enTrip(11,0,H(23,42),
+  [0,1,3,5,8,10,null,null,null,null,null,null,null,null,null]));
+ /* 上り（藤沢方面・偶数） */
+ ENODEN_TRIPS.push(enTrip(10,5,H(5,15),
+  [9,7,6,4,1,0,null,null,null,null,null,null,null,null,null]));
+ ENODEN_TRIPS.push(enTrip(12,5,H(5,36),
+  [9,8,6,5,1,0,null,null,null,null,null,null,null,null,null]));
+ ENODEN_TRIPS.push(enTrip(200,14,H(5,20),
+  [39,38,36,35,31,30,24,22,19,16,9,7,3,1,0]));
+ ENODEN_TRIPS.push(enTrip(202,14,H(5,34),
+  [39,38,36,35,31,30,23,21,18,15,9,7,3,1,0]));
+ for(let no=204;no<=340;no+=2)
+  ENODEN_TRIPS.push(enTrip(no,14,H(5,50)+14*((no-204)/2),EN_UP_REG));
+ ENODEN_TRIPS.push(enTrip(342,14,H(22,10),
+  [35,34,32,31,27,26,22,20,16,13,7,5,3,1,0]));
+ ENODEN_TRIPS.push(enTrip(80,14,H(22,24),
+  [null,null,null,null,null,23,21,18,15,11,7,5,3,1,0]));
+ ENODEN_TRIPS.push(enTrip(344,14,H(22,39),
+  [33,31,30,28,25,23,20,18,15,11,7,5,3,1,0]));
+ ENODEN_TRIPS.push(enTrip(346,14,H(23,5),
+  [33,31,30,28,25,23,19,17,14,11,7,5,3,1,0]));
+ ENODEN_TRIPS.push(enTrip(82,14,H(23,38),
+  [null,null,null,null,null,22,20,18,15,11,8,6,3,1,0]));}
+const ENODEN_TRIP_BY_NO=new Map(ENODEN_TRIPS.map(t=>[t.no,t]));
+const enFmt=min=>String(Math.floor(min/60)%24).padStart(2,"0")+":"+
+ String(min%60).padStart(2,"0");
+export function enodenTripStops(no){
+ const trip=ENODEN_TRIP_BY_NO.get(String(no||"").trim());
+ if(!trip)return null;
+ return trip.stops.map(s=>({name:ENODEN_STATIONS[s.idx],
+  num:"EN"+String(s.idx+1).padStart(2,"0"),
+  time:enFmt(s.min),plan:enFmt(s.min),passing:false}));}
+/* 発車案内補完用: 当駅・当方向の全列車（終電まで網羅） */
+export function enodenTimetableEntries(stIdx,dir){
+ const up=dir==="up";
+ return ENODEN_TRIPS.filter(t=>t.up===up).flatMap(t=>{
+  const i=t.stops.findIndex(s=>s.idx===stIdx);
+  if(i<0||i===t.stops.length-1)return[];
+  return[{time:enFmt(t.stops[i].min),type:"普通",
+   dest:ENODEN_STATIONS[t.stops[t.stops.length-1].idx],
+   no:t.no,platform:"",fromName:i===0?"__START__":""}];})
+  .sort((a,b)=>a.time.localeCompare(b.time));}
+/* 番号＋現在位置＋現在時刻で照合できた場合だけ trip を返す */
+function enodenMatchTrip(no,up,idx,nowMin){
+ const trip=ENODEN_TRIP_BY_NO.get(String(no||"").trim());
+ if(!trip||trip.up!==up)return null;
+ /* 現在位置（駅index、小数=駅間）に対応する所定時刻を補間し、
+    現在時刻との差が±12分以内なら同一列車とみなす */
+ const stops=trip.stops;
+ let sched=null;
+ for(let i=0;i<stops.length;i++){
+  const a=stops[i],b=stops[i+1];
+  if(!b){if(Math.abs(idx-a.idx)<=0.51)sched=a.min;break;}
+  const lo=Math.min(a.idx,b.idx),hi=Math.max(a.idx,b.idx);
+  if(idx>=lo-0.01&&idx<=hi+0.01){
+   sched=a.min+(b.min-a.min)*Math.abs(idx-a.idx)/Math.abs(b.idx-a.idx);
+   break;}}
+ if(sched==null)return null;
+ /* 深夜0時台は前日ダイヤの24時台として比べる */
+ const now=nowMin<180?nowMin+1440:nowMin;
+ return Math.abs(now-sched)<=12?trip:null;}
+export function enodenTrains(data,nowMin){
  const list=Array.isArray(data)?data:[];
+ const now=nowMin!=null?nowMin:
+  (()=>{const d=new Date(Date.now()+9*3600*1000);
+   return d.getUTCHours()*60+d.getUTCMinutes();})();
  return list.slice(1).filter(r=>r&&r.retsuBng).map(r=>{
   const slot=Math.round(((+r.point_y||44)-44)/61.54);
   const idx=Math.max(0,Math.min(14,slot/2));
   const up=+r.usF===1;
+  const no=String(r.retsuBng).trim();
+  const trip=enodenMatchTrip(no,up,idx,now);
   const formations=[["藤沢方",r.main],["鎌倉方",r.sub]]
    .filter(([,v])=>v&&/^\d+$/.test(String(v.type||"").trim()))
    .map(([side,v])=>({side,no:String(v.no||"").trim(),
@@ -31,13 +137,20 @@ export function enodenTrains(data){
   const vehicleLabel=formations.map(f=>f.type+"形").join("＋");
   const vehicleDetail=formations.map(f=>
    f.side+" "+f.type+"形"+(f.no?"（"+f.no+"F）":"")).join("・");
-  return{originOp:"enoden",key:"enoden_"+String(r.retsuBng).trim(),
-   no:String(r.retsuBng).trim(),type:"普通",
-   dest:up?"藤沢方面":"鎌倉方面",delay:0,cars:r.sub?4:2,up,
+  const destIdx=trip?trip.stops[trip.stops.length-1].idx:null;
+  return{originOp:"enoden",key:"enoden_"+no,
+   no,type:"普通",
+   dest:trip?ENODEN_STATIONS[destIdx]:(up?"藤沢方面":"鎌倉方面"),
+   destEstimated:!!trip,
+   fromName:trip?ENODEN_STATIONS[trip.fromIdx]:"",
+   delay:0,cars:r.sub?4:2,up,
    formations,vehicleLabel,vehicleDetail,
    pos:{lineId:"enoden",idx},
-   note:"公式データに行先が無いため、進行方向の方面で表示しています",
-   raw:r,stopsLoader:null};});}
+   note:trip
+    ?"行先・時刻は列車番号と現在位置から時刻表と照合した推定です"
+    :"公式データに行先が無いため、進行方向の方面で表示しています",
+   raw:r,
+   stopsLoader:trip?async()=>enodenTripStops(no):null};});}
 
 /* ===== 東京さくらトラム（都電荒川線） =====
    ODPT公開API api-public.odpt.org（キー不要・CORS *・CC BY 4.0）。

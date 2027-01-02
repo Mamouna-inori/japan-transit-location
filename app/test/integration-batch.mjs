@@ -607,6 +607,33 @@ const report = await page.evaluate(() => {
   return ng;
 });
 // 駅選択: 自社駅のみ + 自動更新再描画でスクロール保持（メトロ）
+// 江ノ電 時刻表照合（列車番号＋現在位置±12分でのみ推定表示）
+{
+  const en = await page.evaluate(async () => {
+    const ng = [];
+    const m = await import('/app/src/extraOperatorsData.js').catch(() => null);
+    if (!m) return ['enoden: module import failed'];
+    const data = [{}, { retsuBng: ' 345', usF: 0, point_y: -18, main: { no: '2002', type: '2000' }, sub: { no: '305', type: '300' } },
+      { retsuBng: ' 343', usF: 0, point_y: 1092, main: { no: '501', type: '500' }, sub: null },
+      { retsuBng: ' 344', usF: 1, point_y: 1092, main: { no: '2003', type: '2000' }, sub: { no: '1002', type: '1000' } },
+      { retsuBng: ' 71', usF: 0, point_y: 44 + 61.54 * 20, main: { no: '1', type: '1000' }, sub: null }];
+    const at = m.enodenTrains(data, 22 * 60 + 50);
+    if (!(at[0].dest === '鎌倉' && at[0].destEstimated)) ng.push('enoden 345 dest');
+    if (!(at[1].dest === '鎌倉' && at[1].destEstimated && at[1].stopsLoader)) ng.push('enoden 343 dest');
+    if (!(at[2].dest === '藤沢' && at[2].destEstimated)) ng.push('enoden 344 dest');
+    const noon = m.enodenTrains(data, 12 * 60);
+    if (noon.some((t) => t.destEstimated)) ng.push('enoden mismatch must not estimate');
+    if (!noon.every((t) => /方面$/.test(t.dest))) ng.push('enoden mismatch fallback');
+    const goku = m.enodenTrains(data, 21 * 60 + 41)[3];
+    if (!(goku.dest === '極楽寺' && goku.destEstimated)) ng.push('enoden 71 gokurakuji');
+    const last = m.enodenTimetableEntries(0, 'down').at(-1);
+    if (!(last.no === '11' && last.dest === '江ノ島' && last.time === '23:42')) ng.push('enoden last down');
+    const stops = m.enodenTripStops('343');
+    if (!(stops[0].time === '22:24' && stops.at(-1).name === '鎌倉' && stops.at(-1).time === '22:59')) ng.push('enoden 343 stops');
+    return ng;
+  });
+  report.push(...en);
+}
 const domReport = await page.evaluate(async () => {
   const ng = [];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

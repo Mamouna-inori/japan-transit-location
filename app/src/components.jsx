@@ -293,7 +293,7 @@ export function StackList({ items, onPick }) {
                 style={{ flex: 'none', display: 'inline-flex', alignItems: 'center' }} />
             )}
             <ListItemText
-              primary={`${it.dest}${/方面$/.test(it.dest) ? '' : ' 行'}`}
+              primary={<>{it.dest}{/方面$/.test(it.dest) ? '' : ' 行'}{it.destEstimated ? <span className="dest-est">(推定)</span> : null}</>}
               secondary={it.sub || undefined}
               primaryTypographyProps={{ fontSize: 17, fontWeight: 700, lineHeight: 1.5 }}
               secondaryTypographyProps={{ fontSize: 14, lineHeight: 1.5 }}
@@ -389,7 +389,8 @@ const Html = ({ html, className, style, as: As = 'span' }) => (
 /* 発車案内カード（全事業者共通）。HTML断片はエンジンが組み立て、構造はJSX。 */
 export function DepartCard({
   isOpen, timeHtml, timeStyle, subHtml, order, badgeCls, badgeStyle,
-  typeName, typeHtml, destNumHtml, destLines, destSuffix, metaHtml, posHtml,
+  typeName, typeHtml, destNumHtml, destLines, destSuffix, destEstimated,
+  metaHtml, posHtml,
   guideHtml, extraHtml, stopsHtml, womenHtml, hasStops = true, stopsLabel, onToggle,
 }) {
   return (
@@ -411,6 +412,7 @@ export function DepartCard({
               <React.Fragment key={i}>{i > 0 && <br />}{l}</React.Fragment>
             ))}
             {destSuffix === false ? '' : ' 行'}
+            {destEstimated ? <span className="dest-est">(推定)</span> : null}
           </span>
           <span className="spacer" />
           <Html className="depart-meta" html={metaHtml} />

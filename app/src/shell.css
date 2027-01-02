@@ -557,9 +557,10 @@ table.detail .late,table.detail .suspend{color:var(--md-error);font-weight:700}
 .tl-row .tag.next-tag{background:var(--dads-blue-900);color:#fff;font-weight:700}
 .dir-label span{background:var(--dads-gray-900);color:#fff;border-radius:8px;
   padding:8px 16px;font-size:14px;font-weight:700;line-height:1.5}
-/* 上部方面表示はstickyヘッダ（.loc-head）内に入れて常時表示する。
-   ヘッダ外のsticky top:8pxではヘッダの下に潜ってスクロールで消えていた */
-.loc-head .dir-label.top{margin:4px 0 6px}
+/* 上部方面表示は下部と同じく走行位置画面上にフローティング表示する。
+   ヘッダ（.loc-head）の下端で止まるようsticky位置をヘッダ高さ分下げ、
+   高さ0で地図に重ねる（ヘッダ内に置くと黒ピルが浮いて見えるため） */
+.dir-label.top{top:calc(var(--loc-head-h,0px) + 8px);margin:0 0 -37px;z-index:4}
 .delay-pill{background:var(--dads-red-800);color:#fff;border-radius:8px;
   padding:2px 8px;font-size:14px;font-weight:700;line-height:1.5}
 .seat.ok{color:var(--dads-green-800)}
@@ -1045,3 +1046,6 @@ button.MuiButtonBase-root:focus-visible,button.MuiFab-root:focus-visible{
 .train-card.down .body{clip-path:path("M11 0 L71 0 A11 11 0 0 1 82 11 L82 86 Q82 92 77 96 L47 120 Q41 124 35 120 L5 96 Q0 92 0 86 L0 11 A11 11 0 0 1 11 0 Z")}
 .train-card.up .stack-layer{clip-path:path("M11 124 L71 124 A11 11 0 0 0 82 113 L82 38 Q82 32 77 28 L47 4 Q41 0 35 4 L5 28 Q0 32 0 38 L0 113 A11 11 0 0 0 11 124 Z")!important}
 .train-card.down .stack-layer{clip-path:path("M11 0 L71 0 A11 11 0 0 1 82 11 L82 86 Q82 92 77 96 L47 120 Q41 124 35 120 L5 96 Q0 92 0 86 L0 11 A11 11 0 0 1 11 0 Z")!important}
+
+/* 時刻表照合による推定行先の注記は少し小さく */
+.dest-est{font-size:.62em;font-weight:600;margin-left:.15em;vertical-align:.12em}
