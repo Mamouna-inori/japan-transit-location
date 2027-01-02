@@ -4462,6 +4462,13 @@ function renderMore(keepScroll=true){
   ・江ノ島電鉄: 公式走行位置の列車番号と現在位置を、保持している
   時刻表（全日共通ダイヤ）と照合し、合致した場合のみ行先・時刻を
   「(推定)」として表示します。合致しない場合は方面のみ表示します<br>
+  ・愛知環状鉄道: 駅探（ekitan）の時刻表。在線列車の行先・時刻は
+  現在位置・遅延から照合できた場合のみ「(推定)」付きで表示<br>
+  ・えちごトキめき鉄道: 公式「本日の運行状況」の当日時刻表を
+  列車番号で照合し、種別・停車駅時刻を表示（遅延加算分は推定）<br>
+  在線情報に時刻が無い列車は、種別・行先・現在位置・遅延から
+  駅時刻表と照合でき、候補が一意に絞れる場合のみ見込み時刻を
+  「(推定)」付きで表示します。絞れない場合は表示しません。<br>
   補完列車の列車番号は、取得元に列車番号がある場合のみ表示します
   （東急は列車番号ではなく運用番号を表示します）。取得元に停車駅・時刻が
   無い列車は、種別ごとの停車駅パターン（下記）で表示するか、
@@ -9226,6 +9233,16 @@ async function genLoadStops(op,t,line){
    /* 詳細取得の一時失敗で停車駅が空のままにならないよう1回だけ再試行 */
    await new Promise(r=>setTimeout(r,600));
    try{stops=await t.stopsLoader(line);}catch(e){stops=null;}}}
+ if((!stops||!stops.length)&&op==="tokimeki"&&t.no){
+  /* 在線に停車駅が無いため当日表を列車番号で照合する。
+     遅延分を加えた時刻は推定として表示する。 */
+  try{
+   const trips=await fetchTokimekiTrips();
+   const tr=trips.find(x=>normTrainNo(op,x.no)===normTrainNo(op,t.no));
+   if(tr){stops=tokimekiTripStops(tr,t.delay||0);
+    if(tr.type&&t.type==="普通"&&tr.type!=="普通")t.type=tr.type;
+    if(tr.nickname)t.nickname=tr.nickname;}}
+  catch(e){/* 照合できなければパターン表示へ */}}
  if(stops)stops=insertPassingStops(genStopsFromList(stops,line,op),line);
  if(!stops||!stops.length){
   /* 列車別停車駅が無い／取得失敗した列車は種別パターンで停車・通過を出す */
@@ -10820,6 +10837,34 @@ function departSortKey(x,stIdx){
 function sortDepartList(list,stIdx){
  return list.sort((a,b)=>departSortKey(a,stIdx)-departSortKey(b,stIdx)
   ||Math.abs(a.idx-stIdx)-Math.abs(b.idx-stIdx));}
+/* えちごトキめき当日表（Worker /tokimeki/timetable）。
+   列車番号で照合し、種別・行先・停車駅時刻を補う。 */
+let tokimekiTripsCache=null;
+async function fetchTokimekiTrips(){
+ if(tokimekiTripsCache&&Date.now()-tokimekiTripsCache.at<3600*1000)
+  return tokimekiTripsCache.trips;
+ let trips=[];
+ try{
+  const d=await genFetchJson(API_BASE+"/tokimeki/timetable");
+  trips=(d.trips||[]).map(tr=>{
+   const nameM=String(tr.no||"").match(/^(特急しらゆき|ホリデーライナー|雪月花)\s*(\d+)号$/);
+   const lastStop=[...tr.stops].reverse().find(x=>x.time&&x.time!=="→");
+   const toM=String(tr.to||"").match(/^(.+?)\s*[0-9]{1,2}:[0-9]{2}着$/);
+   return{...tr,
+    type:nameM?(nameM[1]==="特急しらゆき"?"特急":"快速"):"普通",
+    nickname:nameM?nameM[1]+nameM[2]+"号":"",
+    dest:toM?toM[1]:(lastStop?lastStop.name:"")};});
+ }catch(e){trips=[];}
+ tokimekiTripsCache={at:Date.now(),trips};
+ return trips;}
+function tokimekiTripStops(tr,delay){
+ return tr.stops.map(x=>{
+  const passing=x.time==="→";
+  const plan=passing?"":x.time.replace(/着$/,"");
+  const planMin=genTimeMin(plan);
+  return{name:x.name,passing,
+   time:planMin!=null?genFmtMin(planMin+(delay||0)):"",
+   plan:(delay&&plan)?plan:"",estimated:!!delay};});}
 async function fetchTimetableSupplement(op,line,station,dir){
  const stationName=station[2]||station[1]||"";
  const bucket=supplementBucket();
@@ -10921,6 +10966,38 @@ async function fetchTimetableSupplement(op,line,station,dir){
       終電まで網羅しているため最終列車判定にも使える */
    fullSource=true;fetchOk=true;
    entries=enodenTimetableEntries(stIdx,dir);
+  }else if(op==="aikan"){
+   /* 愛知環状: 公式駅時刻表は画像のみのため駅探（ekitan）を使う。
+      駅コードは実測収集（岡崎408-1…高蔵寺408-21、愛環梅坪408-22、
+      貝津408-23）。d1=岡崎方面（岡崎駅のみ高蔵寺方面がd1）。 */
+   const AIKAN_EKITAN={"岡崎":1,"六名":2,"中岡崎":3,"北岡崎":4,"大門":5,
+    "北野桝塚":6,"三河上郷":7,"永覚":8,"末野原":9,"三河豊田":10,
+    "新上挙母":11,"新豊田":12,"愛環梅坪":22,"四郷":13,"貝津":23,
+    "保見":14,"篠原":15,"八草":16,"山口":17,"瀬戸口":18,"瀬戸市":19,
+    "中水野":20,"高蔵寺":21};
+   const code=AIKAN_EKITAN[stationName];
+   if(code&&!(stationName==="岡崎"&&dir==="up")){fullSource=true;fetchOk=true;
+    const d=stationName==="岡崎"?"d1":(dir==="up"?"d1":"d2");
+    entries=parseHtmlTimetable(await genFetchJson(
+     `${API_BASE}/aikan/timetable/408-${code}/${d}?dw=${timetableDw()}`),line,stationName);}
+  }else if(op==="tokimeki"){
+   /* えちごトキめき: 公式「本日の運行状況」当日表（列車番号・各駅時刻）。
+      当駅・当方向の列車を全て補完し、最終列車判定にも使える。 */
+   const trips=await fetchTokimekiTrips();
+   if(trips.length){fullSource=true;fetchOk=true;}
+   for(const tr of trips){
+    if(tr.line!==line.id)continue;
+    const si=tr.stops.findIndex(x=>genNormName(x.name)===genNormName(stationName));
+    if(si<0)continue;
+    const cell=tr.stops[si];
+    if(cell.time==="→"||/着$/.test(cell.time))continue;
+    /* 方向は停車駅列の並びで判定（画面駅indexが増える向き=down） */
+    const idxs=tr.stops.map(x=>genStationIdxByName(line,x.name)).filter(v=>v!=null);
+    if(idxs.length<2)continue;
+    const trUp=idxs[idxs.length-1]<idxs[0];
+    if(trUp!==(dir==="up"))continue;
+    entries.push({time:cell.time.replace(/着$/,""),type:tr.type||"普通",
+     dest:tr.dest,no:tr.no,platform:"",fromName:si===0?"__START__":""});}
   }else if(op==="keihan"){
    /* 京阪 startTimeList は全日ダイヤ。99:99（通過・信号場時刻）と
       寝屋川信号場行は除く（Worker側でも除外するが二重に守る） */
@@ -11146,6 +11223,11 @@ function supplementStopsLoader(op,e,station,line){
  if(op==="enoden"){
   /* 保持時刻表（列車番号キー）から停車駅・時刻を引く */
   return async()=>enodenTripStops(no);}
+ if(op==="tokimeki"){
+  return async()=>{
+   const trips=await fetchTokimekiTrips();
+   const tr=trips.find(x=>normTrainNo(op,x.no)===normTrainNo(op,no));
+   return tr?tokimekiTripStops(tr,0):null;};}
  if(op==="tokyu"){
   /* 駅時刻表の運用番号＋種別＋当駅で公式詳細が引ける（2026-12-27実測）。
      列車番号（8桁）は補完データに無いため表示は運用番号と明記する */
@@ -11253,20 +11335,24 @@ function mergeTimetableSupplement(list,entries,op,station,stIdx,dir,lineArg){
   if(est<now-15||est>now+60)continue;
   x.depTime=genFmtMin(est);x._estFromSched=true;
   if(e.platform&&!x.platform)x.platform=e.platform;}
- /* 東武: 在線情報に列車番号・時刻が無いため、駅時刻表と
-    種別・行先・現在位置（駅数）・遅延で照合し、候補が一意に
-    絞れる場合だけ見込み時刻を付ける。直通先の種別が時刻表側で
-    異なる場合（F快速急行等）はその種別を推定として併記する。
+ /* 在線情報に時刻が無い列車は、駅時刻表と種別・行先・現在位置
+    （駅数）・遅延で照合し、候補が一意に絞れる場合だけ見込み時刻を
+    「(推定)」付きで付ける（東武で導入し全事業者へ拡張）。
+    行先が方面表示のみの列車（愛知環状等）は照合できた場合に
+    行先も推定として補う。直通先の種別が時刻表側で異なる場合
+    （F快速急行等）はその種別を推定として併記する。
     候補が複数近接する場合は推測表示しない。 */
- if(op==="tobu"){
+ {
   const now=jrNowMin();
   const claimed=new Set();
   for(const x of live){
    if(x.depTime)continue;
    const dist=Math.abs(x.idx-stIdx);
    if(dist>12)continue;
+   const aspectOnly=/方面$/.test(x.t.dest||"");
    const cand=[...(entries.past||[]),...entries]
-    .filter(e=>destsEquivalent(x.t.dest,e.dest)&&typesEquivalent(x.t.type,e.type))
+    .filter(e=>(aspectOnly||destsEquivalent(x.t.dest,e.dest))
+     &&typesEquivalent(x.t.type,e.type))
     .map(e=>({e,est:genTimeMin(e.time)+(x.t.delay||0)}))
     .filter(c=>c.est>=now-2&&c.est<=now+dist*3+5)
     .sort((a,b)=>Math.abs(a.est-(now+dist*1.8))-Math.abs(b.est-(now+dist*1.8)));
@@ -11278,6 +11364,7 @@ function mergeTimetableSupplement(list,entries,op,station,stIdx,dir,lineArg){
    if(claimed.has(key))continue;
    claimed.add(key);
    x.depTime=genFmtMin(best.est);x._estFromSched=true;x._timeEstimated=true;
+   if(aspectOnly&&best.e.dest){x.t.dest=best.e.dest;x.t.destEstimated=true;}
    if(best.e.type&&typeEquivKey(best.e.type)!==typeEquivKey(x.t.type))
     x._throughType=best.e.type;}}
  const used=new Set();

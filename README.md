@@ -475,7 +475,7 @@ Worker の時刻表補完ルート（`/navitime/timetable/*`、`/metro/timetable
 - あいの風とやま鉄道: 公式「あいトレ」JSONをブラウザ直fetch。
   キャッシュバスター必須（付けないとCDNキャッシュで古くなることを実測。
   バスター付き鮮度は7〜26秒）。遅延は秒を公式換算表で分に変換。
-- えちごトキめき鉄道: 公式POST API直fetch（CORS `*`）。
+- えちごトキめき鉄道: 公式POST API直fetch（CORS `*`）。公式「本日の運行状況」当日表をWorker `/tokimeki/timetable` でパースし、列車番号で照合して種別・行先・停車駅時刻と発車案内補完・最終列車判定に使う（遅延加算分は推定表示）。
   位置は時刻表補間のため注記する。
 - 宇都宮ライトレール: 公式「Lロケ」JSON直fetch（CORS `*`）。
 - 函館市電: ODPT公開GTFS-RT直fetch（キー不要・CORS `*`・CC BY 4.0）。
@@ -484,7 +484,7 @@ Worker の時刻表補完ルート（`/navitime/timetable/*`、`/metro/timetable
   静的GTFSはCC0。
 - 豊橋鉄道: 「のってみりん＋」埋め込みJSON＋車両詳細をWorker
   `/toyohashi/trains` で集約。位置は直近通過停留所。
-- 愛知環状鉄道: 公式在線HTML表をWorker `/aikan/trains` でパース。
+- 愛知環状鉄道: 公式在線HTML表をWorker `/aikan/trains` でパース。発車案内は駅探（ekitan）の駅時刻表（Worker `/aikan/timetable/*`、両方向表から方向表を選択）で補完し、在線列車の行先・時刻は現在位置・遅延と照合でき候補が一意な場合のみ「(推定)」付きで表示する。
   行先は公式データに無いため「○○方面行」で表示する。
 
 取得できなかったもの（2026-12-23実測、推測表示はしない）:

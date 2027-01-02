@@ -342,6 +342,25 @@ const report = await page.evaluate(() => {
      { time: hm(21), type: '急行', dest: '大井町', no: '204' }],
     'tokyu', oshiage, oshiageIdx, 'up', hanzomon);
   eq('dedupe two live two supp', merged6.length, 2);
+  // 方面表示のみの在線列車（愛知環状等）: 一意に照合できた場合だけ
+  // 行先・時刻を推定として補い、候補が近接する場合は補わない
+  const live7 = [{ t: { no: '1263H', type: '普通', dest: '高蔵寺方面', delay: 0 },
+    idx: oshiageIdx - 2, depTime: '' }];
+  const merged7 = A.mergeTimetableSupplement([...live7],
+    [{ time: hm(4), type: '普通', dest: '新豊田', no: '' },
+     { time: hm(34), type: '普通', dest: '高蔵寺', no: '' }],
+    'aikan', oshiage, oshiageIdx, 'up', hanzomon);
+  ok('aspect dest estimated', merged7[0].t.dest === '新豊田'
+    && merged7[0].t.destEstimated && merged7[0]._timeEstimated);
+  const live8 = [{ t: { no: '1265H', type: '普通', dest: '高蔵寺方面', delay: 0 },
+    idx: oshiageIdx - 2, depTime: '' }];
+  const merged8 = A.mergeTimetableSupplement([...live8],
+    [{ time: hm(4), type: '普通', dest: '新豊田', no: '' },
+     { time: hm(6), type: '普通', dest: '高蔵寺', no: '' }],
+    'aikan', oshiage, oshiageIdx, 'up', hanzomon);
+  const live8r = merged8.find((x) => x.t.no === '1265H');
+  ok('aspect dest ambiguous kept', live8r.t.dest === '高蔵寺方面'
+    && !live8r._timeEstimated);
 
   // 補完キャッシュ同期参照: 更新時に補完列車が消えて再表示されないよう
   // 当バケット／前バケットの未発車分を初回描画へ合流できること

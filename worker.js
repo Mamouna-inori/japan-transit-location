@@ -690,7 +690,7 @@ async function cachedUpstream(request, cacheKey, url, cacheMs, opts = {}) {
   } else {
     body = await upstream.text();
   }
-  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body, opts.dw));
+  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body, opts.dw, opts.tableIndex));
   if (upstream.ok) timetableCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
   return jsonResponse(request, body, upstream.status,
     { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
@@ -716,8 +716,17 @@ function halfDigits(t) {
    構造（東武 diagramBody / tr の時行）で読み、最初の表だけを取る
    （ekitan系は平日表の後に休日表・反対方向表が続く）。
    時刻は時0-27・分0-59の妥当なものだけ返す。 */
-function htmlTimetableText(html, dw) {
-  const src = String(html || "");
+function htmlTimetableText(html, dw, tableIndex) {
+  let src = String(html || "");
+  /* ekitan本家は両方向の表が1ページに並ぶ（愛知環状で実測）。
+     方向表の順序が固定の場合だけ tableIndex で対象表に絞る。 */
+  if (tableIndex != null) {
+    const starts = [...src.matchAll(
+      /<table[^>]*class="search-result-data/g)].map((x) => x.index);
+    if (starts[tableIndex] != null)
+      src = src.slice(starts[tableIndex],
+        starts[tableIndex + 1] != null ? starts[tableIndex + 1] : undefined);
+  }
   const text = htmlTextOf(src);
   /* 凡例: 「あ・・・あざみ野」「中 = 中央林間」「羽−羽田空港…」「無印＝浦和美園」 */
   const legend = {};
@@ -910,6 +919,22 @@ async function handleTimetable(request, url) {
     return cachedUpstream(request, "yokohama-tt:" + path + ":" + dw,
       "https://ekitan.com/timetable/railway/line-station/" + m[1] + "/" + m[2] +
       "?dw=" + dw, 3600 * 1000, { htmlText: true, dw });
+  }
+  /* 愛知環状鉄道: 駅探（ekitan）の駅時刻表。公式駅時刻表は画像のみで
+     テキスト取得できないため、横浜市営と同じ駅探経路を使う。
+     駅コード408-1〜23は実測収集（クライアント側対応表）。 */
+  if ((m = path.match(/^\/aikan\/timetable\/(408-(?:[1-9]|1[0-9]|2[0-3]))\/(d[12])$/))) {
+    const dw = url.searchParams.get("dw") || "0";
+    if (!["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => k !== "dw")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    /* 両方向表が並ぶため d1=岡崎方面表（1表目）/ d2=高蔵寺方面表
+       （2表目）を明示選択する。岡崎駅は高蔵寺方面表のみでd1。 */
+    return cachedUpstream(request, "aikan-tt:" + path + ":dw" + dw,
+      "https://ekitan.com/timetable/railway/line-station/" + m[1] + "/" + m[2] +
+      "?dw=" + dw, 3600 * 1000,
+      { htmlText: true, dw, tableIndex: m[2] === "d2" ? 1 : 0 });
   }
   if (path === "/tobu/timetable") {
     const linkId = url.searchParams.get("linkId") || "";
@@ -3941,6 +3966,49 @@ async function handleExtraOperators(request, url) {
     return jsonResponse(request, body, 200,
       { "Cache-Control": "public, max-age=30" });
   }
+  /* えちごトキめき鉄道: 公式「本日の運行状況」当日表（列車番号・
+     各駅時刻・区間運休注記）をパースしてJSON化。当日ダイヤのため
+     土休日の番号変更（9xxxM等）もその日の番号で引ける。 */
+  if (url.pathname === "/tokimeki/timetable") {
+    const cached = relayCache.get("tokimeki:timetable");
+    if (cached && Date.now() - cached.at < 3600 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    const upstream = await fetch(
+      "https://www.echigo-tokimeki.co.jp/traininfo/",
+      { headers: { "User-Agent": "Mozilla/5.0" } });
+    if (!upstream.ok)
+      return jsonResponse(request, { error: "upstream " + upstream.status }, 502);
+    const html = await upstream.text();
+    const trips = [];
+    const tables = [...html.matchAll(
+      /<div class="timetable">([\s\S]*?)<\/div>/g)].map((x) => x[1]);
+    /* 表順: はねうま上り（妙高高原方面）・はねうま下り・
+       ひすい上り（泊方面）・ひすい下り（直江津方面）。
+       方向は駅列の並びからクライアント側でも判定できるよう
+       駅名列をそのまま返す。 */
+    const lineIds = ["haneuma", "haneuma", "hisui", "hisui"];
+    tables.forEach((tbl, ti) => {
+      const head = [...tbl.matchAll(/<th>([^<]*)<\/th>/g)].map((x) => x[1].trim());
+      const stations = head.slice(3, -1);
+      for (const tr of tbl.match(/<tr>[\s\S]*?<\/tr>/g) || []) {
+        const cells = [...tr.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)]
+          .map((c) => htmlTextOf(c[1]));
+        if (cells.length < 4 || !cells[1]) continue;
+        const stops = stations.map((name, i) => ({
+          name, time: cells[3 + i] || "" }))
+          .filter((s) => s.time);
+        if (!stops.length) continue;
+        trips.push({ line: lineIds[ti] || "", no: cells[1],
+          info: cells[0] || "", from: cells[2] || "",
+          to: cells[cells.length - 1] || "", stops });
+      }
+    });
+    const body = JSON.stringify({ trips });
+    relayCache.set("tokimeki:timetable", { at: Date.now(), body });
+    return jsonResponse(request, body, 200,
+      { "Cache-Control": "public, max-age=3600" });
+  }
   /* 愛知環状鉄道: 公式在線HTML表をパースしてJSON化。
      4区画×14セル。駅スロットは公式イメージマップ座標から抽出。 */
   if (url.pathname === "/aikan/trains") {
@@ -4315,6 +4383,7 @@ export default {
           url.pathname === "/keikyu/timetable" ||
           url.pathname.startsWith("/yokohama/timetable/") ||
           url.pathname.startsWith("/srail/timetable/") ||
+          url.pathname.startsWith("/aikan/timetable/") ||
           url.pathname === "/tobu/timetable" ||
           url.pathname === "/jr/routes") {
         return await handleTimetable(request, url);
@@ -4404,6 +4473,7 @@ export default {
           url.pathname.startsWith("/hapiline/") ||
           url.pathname.startsWith("/gtfsrt/") ||
           url.pathname.startsWith("/toyohashi/") ||
+          url.pathname.startsWith("/tokimeki/") ||
           url.pathname.startsWith("/aikan/")) {
         return await handleExtraOperators(request, url);
       }
