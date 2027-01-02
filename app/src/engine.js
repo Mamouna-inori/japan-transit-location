@@ -2,7 +2,7 @@
 import { myStationStore } from "./myStationsStore.js";
 import { GEN_DATA } from "./newOperatorsData.js";
 import { TOKYU_LINES, TOKYU_KINDS } from "./tokyuData.js";
-import { TOBU_LINES } from "./tobuData.js";
+import { TOBU_LINES,TOBU_TT_LINK,TOBU_TT_NODE } from "./tobuData.js";
 import { OTHER_DATA, JRH_EKI_NAMES } from "./otherOperatorsData.js";
 import { OSAKAMETRO_LINES, osakaMetroTrains } from "./osakaMetroData.js";
 import { NISHITETSU_LINES, NISHITETSU_STATION_EN, nishitetsuTrains } from "./nishitetsuData.js";
@@ -4456,7 +4456,7 @@ function renderMore(keepScroll=true){
   列車詳細<br>
   ・京成・埼玉高速鉄道: 各社の公式時刻表（駅探の仕組みを利用）<br>
   ・横浜市営地下鉄: 駅探（ekitan）の時刻表<br>
-  ・東武（北千住・守谷方面の一部駅のみ）: 東武鉄道公式時刻表<br>
+  ・東武: 東武鉄道公式時刻表。在線列車の時刻は種別・行先・現在位置から時刻表と照合できた場合のみ「(推定)」付きで表示<br>
   ・JR東日本（在来線・新幹線）: JR東日本公式アプリの経路検索・
   JR東海公式の新幹線発車情報<br>
   ・江ノ島電鉄: 公式走行位置の列車番号と現在位置を、保持している
@@ -10713,12 +10713,12 @@ function parseHtmlTimetable(json,line,stationName){
  const sorted=[...names].sort((a,b)=>b.length-a.length);
  return (json?.entries||[]).filter(e=>validClockTime(e.time)).map(e=>{
   const raw=String(e.raw||"");
-  const typeRaw=(raw.match(/エアポート快特|アクセス特急|ア特|快速特急|通勤特急|通特|快速急行|通勤急行|区間急行|区急|エアポート急行|スカイライナー|イブニングライナー|モーニングライナー|特急|急行|快速|準急|普通|各駅停車|各停|快特/)||[])[0]||"普通";
+  const typeRaw=(raw.match(/エアポート快特|アクセス特急|ア特|快速特急|通勤特急|通特|F快速急行|F急行|F特急|快速急行|通勤急行|区間急行|区間準急|川越特急|TJライナー|THライナー|区急|エアポート急行|スカイライナー|イブニングライナー|モーニングライナー|特急|急行|快速|準急|普通|各駅停車|各停|快特/)||[])[0]||"普通";
   const type={"ア特":"アクセス特急","通特":"通勤特急","区急":"区間急行"}[typeRaw]||typeRaw;
   let dest="";
   /* 「10:24 普通 新横浜 10:30 普通 白金高輪…」形式では直後の行先トークンを取る
      （raw全体から最長駅名を拾うと次列車の行先を誤って拾う） */
-  const dm=raw.match(/^[0-9]{1,2}:[0-9]{2}\s+(?:エアポート快特|アクセス特急|快速特急|通勤特急|快速急行|通勤急行|区間急行|エアポート急行|特急|急行|快速|準急|普通|各駅停車|各停)\s+(\S+)/);
+  const dm=raw.match(/^[0-9]{1,2}:[0-9]{2}\s+(?:エアポート快特|アクセス特急|快速特急|通勤特急|F快速急行|F急行|F特急|快速急行|通勤急行|区間急行|区間準急|川越特急|TJライナー|THライナー|エアポート急行|特急|急行|快速|準急|普通|各駅停車|各停)\s+(\S+)/);
   if(dm&&names.has(dm[1])&&dm[1]!==stationName)dest=dm[1];
   if(!dest)for(const n of sorted){if(raw.includes(n)&&n!==stationName){dest=n;break;}}
   if(!dest){
@@ -11068,11 +11068,17 @@ async function fetchTimetableSupplement(op,line,station,dir){
      cars:Number(e.UNIT_INFO)||null,
      fromName:""});}
   }else if(op==="tobu"){
-   const known={"北千住":["00000798","00008355"],"茂林寺前":["00000798","00008632"]};
-   const hit=known[stationName];
-   if(hit){fullSource=true;fetchOk=true;
+   /* 東武公式時刻表（NAVITIME）。全収録駅のnodeId対応表で引く。
+      押上は押上-曳舟区間（linkId 999）、上り発車は無い。
+      終端駅の発車の無い方向は補完しない（網羅証明もしない）。 */
+   const nodeId=TOBU_TT_NODE[stationName];
+   let linkId=TOBU_TT_LINK[line.id];
+   if(stationName==="押上")linkId="00000999";
+   const noDep=(dir==="up"&&stIdx===0)||(dir==="down"&&stIdx===line.stations.length-1)
+    ||(stationName==="押上"&&dir==="up");
+   if(nodeId&&linkId&&!noDep){fullSource=true;fetchOk=true;
     entries=parseHtmlTimetable(await genFetchJson(
-    `${API_BASE}/tobu/timetable?linkId=${hit[0]}&nodeId=${hit[1]}&updown=${dir==="up"?0:1}&dw=${timetableDw()}`),line,stationName);}
+    `${API_BASE}/tobu/timetable?linkId=${linkId}&nodeId=${nodeId}&updown=${dir==="up"?0:1}&dw=${timetableDw()}`),line,stationName);}
   }
  }catch(e){entries=[];fetchOk=false;}
  const rawEntriesCount=entries.length;
@@ -11246,6 +11252,33 @@ function mergeTimetableSupplement(list,entries,op,station,stIdx,dir,lineArg){
   if(est<now-15||est>now+60)continue;
   x.depTime=genFmtMin(est);x._estFromSched=true;
   if(e.platform&&!x.platform)x.platform=e.platform;}
+ /* 東武: 在線情報に列車番号・時刻が無いため、駅時刻表と
+    種別・行先・現在位置（駅数）・遅延で照合し、候補が一意に
+    絞れる場合だけ見込み時刻を付ける。直通先の種別が時刻表側で
+    異なる場合（F快速急行等）はその種別を推定として併記する。
+    候補が複数近接する場合は推測表示しない。 */
+ if(op==="tobu"){
+  const now=jrNowMin();
+  const claimed=new Set();
+  for(const x of live){
+   if(x.depTime)continue;
+   const dist=Math.abs(x.idx-stIdx);
+   if(dist>12)continue;
+   const cand=[...(entries.past||[]),...entries]
+    .filter(e=>destsEquivalent(x.t.dest,e.dest)&&typesEquivalent(x.t.type,e.type))
+    .map(e=>({e,est:genTimeMin(e.time)+(x.t.delay||0)}))
+    .filter(c=>c.est>=now-2&&c.est<=now+dist*3+5)
+    .sort((a,b)=>Math.abs(a.est-(now+dist*1.8))-Math.abs(b.est-(now+dist*1.8)));
+   if(!cand.length)continue;
+   const best=cand[0];
+   const second=cand.find(c=>c!==best&&Math.abs(c.est-best.est)>=1);
+   if(second&&Math.abs(second.est-best.est)<5)continue;
+   const key=best.e.time+"|"+best.e.dest+"|"+best.e.type;
+   if(claimed.has(key))continue;
+   claimed.add(key);
+   x.depTime=genFmtMin(best.est);x._estFromSched=true;x._timeEstimated=true;
+   if(best.e.type&&typeEquivKey(best.e.type)!==typeEquivKey(x.t.type))
+    x._throughType=best.e.type;}}
  const used=new Set();
  const haveNo=new Set(live.map(x=>normTrainNo(op,x.t.no)).filter(Boolean));
  const seenSupplement=new Set();
@@ -11385,7 +11418,7 @@ async function renderGenDepart(op,keepScroll=true){
    const dist=Math.abs(idx-stIdx);
    const style=genTrainTypeStyle(op,t,line);
    const depFmt=depTime?hhmmFmt(depTime):depTime;
-   const timeHtml=depFmt?`${esc(depFmt)}<span class="suffix">${list[i]._estFromSched?"頃":""} 発</span>`
+   const timeHtml=depFmt?`${esc(depFmt)}<span class="suffix">${list[i]._estFromSched?"頃":""} 発</span>${list[i]._timeEstimated?'<span class="dest-est">(推定)</span>':""}`
     :dist<0.51?`停車中<span class="suffix"> 現在</span>`
     :`${Math.max(1,Math.round(dist))}<span class="suffix"> 駅先</span>`;
    return departRowHtml({key:"g_"+op+"_"+t.key,
@@ -11403,6 +11436,7 @@ async function renderGenDepart(op,keepScroll=true){
     posHtml:t._supplement?"":posLineHtml(describePos(line.stations.map(s=>s[2]),idx,stIdx,t.up)),
     guideHtml:guideHtml([finalKeys.has(t.key)?"最終列車です。":"",
      nextStop?nextStopGuide(nextStop):"",guide||"",
+     list[i]._throughType?`直通先では${list[i]._throughType}(推定)です。`:"",
      branchGuideText(op,line,stIdx,st.sel.dir,t,{noOnward:
       /* 最終列車なら乗り換え先へ行ける後続も無い。終電まで網羅できて
          いる場合も、渋谷より先へ行く後続が無ければ推奨しない */
