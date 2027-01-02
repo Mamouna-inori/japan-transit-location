@@ -143,7 +143,10 @@ export function enodenTrains(data,nowMin){
    dest:trip?ENODEN_STATIONS[destIdx]:(up?"藤沢方面":"鎌倉方面"),
    destEstimated:!!trip,
    fromName:trip?ENODEN_STATIONS[trip.fromIdx]:"",
-   delay:0,cars:r.sub?4:2,up,
+   /* 併結なしでも sub は {no:null,type:null} で来る（2027-01-02実測:
+      346列車 main 501/sub 空で4両表示になっていた）。
+      両数は有効な編成数×2で決め、編成不明なら推測しない */
+   delay:0,cars:formations.length?formations.length*2:null,up,
    formations,vehicleLabel,vehicleDetail,
    pos:{lineId:"enoden",idx},
    note:trip

@@ -9280,8 +9280,9 @@ function genStopsHtml(stops,line,fromName,destName,ctx){
   const passed=passedArr[i];
   const isNext=!x.passing&&!passed&&!nextMarked;if(isNext)nextMarked=true;
   const late=x.plan&&x.time&&genTimeMin(x.time)>genTimeMin(x.plan);
-  const timeHtml=x.passing?"":late?`<s>${esc(x.plan)}</s><span class="est">${esc(x.time)}</span>`
-   :esc(x.time||x.plan||"");
+  const timeHtml=(x.passing?"":late?`<s>${esc(x.plan)}</s><span class="est">${esc(x.time)}</span>`
+   :esc(x.time||x.plan||""))
+   +(!x.passing&&x.estimated&&(x.time||x.plan)?'<span class="dest-est">(推定)</span>':"");
   const segSt=line?line.stations.find(s=>genNormName(s[2])===genNormName(x.name)):null;
   const rn=routeNums[start+i];
   let numCode="",numScope="",numImg="",numSvg="";
@@ -11609,7 +11610,7 @@ function genNote(op){
   tx:"TXアプリの列車位置データです。回送・試運転は表示しません。",
   yokohama:"横浜市営地下鉄の列車位置データです。",
   tokyu:"東急線アプリの列車位置データです。こどもの国線は位置情報が無いため表示しません。",
-  tobu:"東武アプリの在線データです。列車番号・両数・時刻は含まれません。停車駅は種別パターン（時刻なし）で表示します。",
+  tobu:"東武アプリの在線データです。列車番号・両数・時刻は含まれません。停車駅は種別パターンで表示し、時刻は公式時刻表と照合できた場合のみ推定表示します。",
   jrwest:"JR西日本「どこトレ」のデータです。時刻は含まれません。停車駅は種別パターン（時刻なし）で表示し、発車案内は接近中の列車のみです。",
   jrhokkaido:"JR北海道公式の列車走行位置・ダイヤデータです。発車案内はダイヤで未出発列車を補完します。",
   keihan:"京阪公式の列車位置データです。駅間では位置が粗く表示される場合があります。",
@@ -11808,12 +11809,117 @@ function trimPassedStopsForDetail(op,t,line,stops){
  out.patternNote=stops.patternNote;
  out.trimmedPassed=true;
  return out;}
+/* 東武詳細シートの推定時刻: 列車別時刻表が無いため、次停車駅の
+   公式駅時刻表を種別・行先・現在位置・遅延で照合し、候補が一意に
+   絞れる場合だけその時刻を付け、後続停車駅は各駅時刻表で
+   前駅時刻より後・所要範囲内・次候補と5分以上離れた候補だけを
+   連鎖させる。絞れない駅以降は時刻なしのまま（推測表示しない）。 */
+const tobuTtCache=new Map();
+async function tobuStationTimetable(line,rawLine,stationName,up){
+ const nodeId=TOBU_TT_NODE[stationName];
+ let linkId=TOBU_TT_LINK[rawLine.id];
+ if(stationName==="押上")linkId="00000999";
+ if(!nodeId||!linkId)return[];
+ const key=[linkId,nodeId,up?0:1,timetableDw(),supplementBucket()].join("|");
+ if(tobuTtCache.has(key))return tobuTtCache.get(key);
+ let entries=[];
+ try{entries=parseHtmlTimetable(await genFetchJson(
+  `${API_BASE}/tobu/timetable?linkId=${linkId}&nodeId=${nodeId}&updown=${up?0:1}&dw=${timetableDw()}`),
+  line,stationName);}catch(e){entries=[];}
+ /* 直通境界駅は東武時刻表に地下鉄直通列車が載らない（北千住上りは
+    浅草方面のみ、押上上りは発車なし、和光市は池袋方面のみ。
+    2027-01-02実測）。メトロ公式時刻表を併せて引く。方向は
+    種別・行先・時刻窓の照合で絞るため全方向分を候補にする */
+ const metroNum={"北千住":"H22","押上":"Z14","和光市":"Y01"}[stationName];
+ if(metroNum){
+  try{entries=[...entries,...parseMetroTimetable(await genFetchJson(
+   `${API_BASE}/metro/timetable?numbering=${metroNum}`),null)];}
+  catch(e){/* メトロ分が取れなければ東武分だけで照合する */}}
+ if(tobuTtCache.size>80)tobuTtCache.clear();
+ tobuTtCache.set(key,entries);
+ return entries;}
+function tobuPickEntry(entries,t,accept){
+ const cand=(entries||[])
+  .filter(e=>destsEquivalent(t.dest,e.dest)&&typesEquivalent(t.type,e.type))
+  .map(e=>({e,sched:genTimeMin(e.time)}))
+  .filter(c=>c.sched!=null&&accept(c.sched))
+  .sort((a,b)=>a.sched-b.sched);
+ if(!cand.length)return null;
+ const best=cand[0];
+ const second=cand.find(c=>c.sched>best.sched);
+ if(second&&second.sched-best.sched<5)return null;
+ return best;}
+async function enrichTobuDetailTimes(op,t,line,stops){
+ if(!stops||!stops.length||trainOriginOp(t,op)!=="tobu")return stops;
+ if(stops.some(x=>x.time||x.plan))return stops;
+ const anchorPos=stops.findIndex(x=>!x.passing&&TOBU_TT_NODE[x.name]);
+ if(anchorPos<0)return stops;
+ const anchor=stops[anchorPos];
+ const nextStop=stops.slice(anchorPos+1).find(x=>!x.passing);
+ /* 次停車駅も含む東武自社線を特定し、進行方向をその線の座標で決める */
+ let rawLine=null,anchorIdx=-1,up=null;
+ for(const l of GEN_DATA.tobu){
+  const ai=l.stations.findIndex(s=>genNormName(s[2])===genNormName(anchor.name));
+  if(ai<0)continue;
+  if(nextStop){
+   const ni=l.stations.findIndex(s=>genNormName(s[2])===genNormName(nextStop.name));
+   if(ni<0||ni===ai)continue;
+   rawLine=l;anchorIdx=ai;up=ni<ai;break;}
+  rawLine=l;anchorIdx=ai;up=!!t.up;break;}
+ if(!rawLine||up==null)return stops;
+ const now=jrNowMin(),delay=t.delay||0;
+ const tIdx=genTrainIdx(t,line);
+ const anchorScreenIdx=line?genStationIdxByName(line,anchor.name):null;
+ const dist=(tIdx!=null&&anchorScreenIdx!=null)
+  ?Math.abs(anchorScreenIdx-tIdx):1;
+ const anchorEntries=await tobuStationTimetable(line,rawLine,anchor.name,up);
+ /* 発車案内側の照合と同じ窓・一意条件。期待時刻に最も近い候補を採り、
+    次候補が5分以内に近接する場合は絞れないものとして付けない */
+ const cand=(anchorEntries||[])
+  .filter(e=>destsEquivalent(t.dest,e.dest)&&typesEquivalent(t.type,e.type))
+  .map(e=>({e,sched:genTimeMin(e.time),est:genTimeMin(e.time)+delay}))
+  .filter(c=>c.sched!=null&&c.est>=now-2&&c.est<=now+dist*3+5)
+  .sort((a,b)=>Math.abs(a.est-(now+dist*1.8))-Math.abs(b.est-(now+dist*1.8)));
+ if(!cand.length)return stops;
+ const best=cand[0];
+ const second=cand.find(c=>Math.abs(c.est-best.est)>=1);
+ if(second&&Math.abs(second.est-best.est)<5)return stops;
+ const out=stops.map(x=>({...x}));
+ out.patternRange=stops.patternRange;
+ out.patternFilterIdx=stops.patternFilterIdx;
+ out.trimmedPassed=stops.trimmedPassed;
+ const setTime=(row,sched)=>{
+  row.time=genFmtMin(sched+delay);
+  row.plan=delay?genFmtMin(sched):"";
+  row.estimated=true;};
+ setTime(out[anchorPos],best.sched);
+ let prevSched=best.sched,prevIdx=anchorIdx;
+ for(let i=anchorPos+1;i<out.length;i++){
+  const row=out[i];
+  if(row.passing)continue;
+  const si=rawLine.stations.findIndex(s=>genNormName(s[2])===genNormName(row.name));
+  if(si<0)break; /* 東武区間を出たら連鎖を止める */
+  if(up?si>=prevIdx:si<=prevIdx)break;
+  const gap=Math.abs(si-prevIdx);
+  const entries=await tobuStationTimetable(line,rawLine,row.name,up);
+  const hit=tobuPickEntry(entries,t,
+   sched=>sched>prevSched&&sched<=prevSched+gap*3+4);
+  if(!hit)break;
+  setTime(row,hit.sched);
+  prevSched=hit.sched;prevIdx=si;}
+ const note=(stops.patternNote||"")
+  .replace("停車駅パターン（時刻なし）で表示。",
+   "時刻は公式時刻表との照合による推定です。停車駅は種別パターンで表示。");
+ out.patternNote=note||"時刻は公式時刻表との照合による推定です。停車駅は種別パターンで表示。";
+ out.forEach(r=>{if(r.pattern)r.patternNote=out.patternNote;});
+ return out;}
 async function showGenTrainSheet(op,t){
  const line=genLine(op),style=genTrainTypeStyle(op,t,line),segColor=segmentColorForTrain(t,line,line.color);
  openSheet(`<div class="sheet-handle"></div><div class="dialog-body" style="padding:24px"><p class="loading">停車駅情報を読み込んでいます…</p></div>`);
  /* 列車別停車駅が無い列車は genLoadStops 内で保持パターンに落ちる */
  const stopsAll=await genLoadStops(op,t,line);
- const stops=trimPassedStopsForDetail(op,t,line,stopsAll);
+ const stops=await enrichTobuDetailTimes(op,t,line,
+  trimPassedStopsForDetail(op,t,line,stopsAll));
  const idx=genTrainIdx(t,line);
  const posText=describePos(line.stations.map(s=>s[2]),idx,
   line.stations.indexOf(genStation(op,line)),t.up);
@@ -11996,7 +12102,7 @@ window.__trainApp={
   operatorLineGroups,genLineDispName,lineColorSquareHtml,currentStationName,metroLines,genLines,genNumHtml,otherNumberingImg,regionCompatible,transferChipsHtml,trainCardBodyHtml,bandHtml,trainIconSvg,isFLinerTrain,flinerSectionType,genDisplayType,displayTypeName,normalizeTypeName,flinerLogoHtml,metroRouteEnd,translateText,stationEn,genTrainIdx,genApproaching,genTrainSystemLabel,typeStyleFor,TYPE_STYLE_TABLE,typeNameHtml,typeChipHtml,jrTypeStyle,sotetsuTypeStyle,formalDest,displayDest,airportDestGroup,airportDestNumHtml,abbrDest,typeAbbrForBand,destAbbrForBand,textWidthUnits,truncationNoticeHtml,stripPrefecture,TOYO_DEST_NUM,globalDestNum,flinerSectionCompany,flinerSectionStyle,genTrainTypeStyle,jrNicknameLabel,jrAllowedLineNames,genNoDisp,normTrainNo,typesEquivalent,destsEquivalent,supplementEntryValid,mergeTimetableSupplement,sortDepartList,departSortKey,genStopsHtml,stopRowHtml,genStopsFromList,GEN_DATA,odakyuNumHtml,odakyuStopNumHtml,routeSymbolImg,jrComplementedNum,JR_SCREEN_SYMBOL,genStationIdxByName,
   routeNumberingForStops,hiyoshiNumCode,rinkaiNumHtml,RINKAI_NUM,tlNumHtml,sotetsuPassedFlags,routeSequences,HOMONYM_SPLITS,homonymClusterOf,
   womenOnlyInfo,womenBadgeHtml,womenLinkHtml,womenChipText,GEN_OPS,branchDir,branchDirChips,throughPillsHtml,THROUGH_LINKS,sotetsuDirLabel,
-  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,insertPassingStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,
+  patternStopsForTrain,patternPassesStation,trimPassedStopsForDetail,STOP_PATTERNS,finalTrainFlags,kintetsuStopNum,genLoadStops,insertPassingStops,genEnsure,branchGuideText,parseMetroTimetable,supplementProof,keiseiMainEkitanIdx,validClockTime,fetchTimetableSupplement,tobuPickEntry,enrichTobuDetailTimes,
   peekTimetableSupplement,supplementCacheKey,timetableSupplementCache,
   genStopsSummary:(op)=>{const st=genEnsure(op);const by={};
    for(const t of st.trains){const k=(t.originOp||op)+"/"+(t.stopsLoader?"stops":"nostops");

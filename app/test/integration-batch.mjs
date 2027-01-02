@@ -581,6 +581,23 @@ const report = await page.evaluate(() => {
     { originOp: 'tobu', type: '準急', dest: '新木場', up: false, posByLine: {} }, yuraLine);
   ok('tobu semiexp metro pattern kept',
     tobuSemi && tobuSemi.includes('池袋') && tobuSemi[tobuSemi.length - 1] === '新木場');
+  // 東武詳細シート推定時刻: 連鎖候補は一意な場合だけ採る
+  const tobuT = { type: '普通', dest: '中目黒' };
+  const pick1 = A.tobuPickEntry(
+    [{ time: '23:07', type: '普通', dest: '中目黒' },
+     { time: '23:17', type: '普通', dest: '中目黒' }],
+    tobuT, (s) => s > 23 * 60 + 5 && s <= 23 * 60 + 12);
+  ok('tobu pick unique', !!pick1 && pick1.sched === 23 * 60 + 7);
+  ok('tobu pick ambiguous null', !A.tobuPickEntry(
+    [{ time: '23:07', type: '普通', dest: '中目黒' },
+     { time: '23:10', type: '普通', dest: '中目黒' }],
+    tobuT, (s) => s > 23 * 60 + 5));
+  const estHtml = A.genStopsHtml(
+    [{ name: '西新井', num: 'TS13', time: '23:07', plan: '', passing: false, pattern: true, estimated: true }],
+    A.genLines('tobu').find((l) => l.id === 'skytree'), '', '中目黒',
+    { op: 'tobu', detail: true });
+  ok('tobu estimated label', estHtml.includes('23:07')
+    && estHtml.includes('dest-est') && estHtml.includes('(推定)'));
   // 東急新横浜線（海老名方面）画面が路線一覧にあること
   // （カンマ演算子で湘南台方面だけ返り、日吉リンク先が解決できなかった）
   const shLine = A.genLines('tokyu').find((l) => l.id === 'sh');
@@ -614,12 +631,14 @@ const report = await page.evaluate(() => {
     const m = await import('/app/src/extraOperatorsData.js').catch(() => null);
     if (!m) return ['enoden: module import failed'];
     const data = [{}, { retsuBng: ' 345', usF: 0, point_y: -18, main: { no: '2002', type: '2000' }, sub: { no: '305', type: '300' } },
-      { retsuBng: ' 343', usF: 0, point_y: 1092, main: { no: '501', type: '500' }, sub: null },
+      { retsuBng: ' 343', usF: 0, point_y: 1092, main: { no: '501', type: '500' }, sub: { no: null, type: null } },
       { retsuBng: ' 344', usF: 1, point_y: 1092, main: { no: '2003', type: '2000' }, sub: { no: '1002', type: '1000' } },
       { retsuBng: ' 71', usF: 0, point_y: 44 + 61.54 * 20, main: { no: '1', type: '1000' }, sub: null }];
     const at = m.enodenTrains(data, 22 * 60 + 50);
     if (!(at[0].dest === '鎌倉' && at[0].destEstimated)) ng.push('enoden 345 dest');
     if (!(at[1].dest === '鎌倉' && at[1].destEstimated && at[1].stopsLoader)) ng.push('enoden 343 dest');
+    // 併結なし（sub空オブジェクト）は2両、併結は4両
+    if (!(at[1].cars === 2 && at[0].cars === 4 && at[2].cars === 4)) ng.push('enoden cars solo/coupled');
     if (!(at[2].dest === '藤沢' && at[2].destEstimated)) ng.push('enoden 344 dest');
     const noon = m.enodenTrains(data, 12 * 60);
     if (noon.some((t) => t.destEstimated)) ng.push('enoden mismatch must not estimate');
