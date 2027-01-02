@@ -484,6 +484,12 @@ Worker の時刻表補完ルート（`/navitime/timetable/*`、`/metro/timetable
   静的GTFSはCC0。
 - 豊橋鉄道: 「のってみりん＋」埋め込みJSON＋車両詳細をWorker
   `/toyohashi/trains` で集約。位置は直近通過停留所。
+- 青い森鉄道・IRいしかわ鉄道・あいの風とやま鉄道: 駅探（ekitan）の駅時刻表（Worker `/{op}/timetable/*`、構造化entries）。IR・あいの風は列車番号、青い森は種別・行先・位置で照合し、見込み時刻は「(推定)」付きで表示する。発車案内補完・最終列車判定にも使う。
+- 富山地方鉄道市内電車・万葉線: 静的GTFS（gtfs-data.jp、CC0）をWorker `/gtfs-timetable/*` で当日便に絞って返し、GTFS-RTのtrip_idで照合して停車駅・時刻・行先を表示する（遅延加算分は推定）。
+- 函館市電: ODPT公開GTFS（CC BY 4.0）とGTFS-RTをtrip_idで照合する。
+- 東京さくらトラム: ODPT列車時刻表（CC BY 4.0、calendar指定）を在線trainNumberで照合する。年末年始は休日ダイヤとして扱う。
+- 宇都宮ライトレール: 公式Lロケのroute_ttableをWorker `/utsunomiya/timetable` で集約・復元し、SujiIdで照合する。
+- 豊橋鉄道: bus-vision GTFS時刻表。照合キーが無いため直近通過停留所・通過時刻・行先で候補が一意な場合のみ推定表示する。
 - 愛知環状鉄道: 公式在線HTML表をWorker `/aikan/trains` でパース。発車案内は駅探（ekitan）の駅時刻表（Worker `/aikan/timetable/*`、両方向表から方向表を選択）で補完し、在線列車の行先・時刻は現在位置・遅延と照合でき候補が一意な場合のみ「(推定)」付きで表示する。
   行先は公式データに無いため「○○方面行」で表示する。
 

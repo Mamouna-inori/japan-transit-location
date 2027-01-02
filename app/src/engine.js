@@ -4466,6 +4466,17 @@ function renderMore(keepScroll=true){
   現在位置・遅延から照合できた場合のみ「(推定)」付きで表示<br>
   ・えちごトキめき鉄道: 公式「本日の運行状況」の当日時刻表を
   列車番号で照合し、種別・停車駅時刻を表示（遅延加算分は推定）<br>
+  ・青い森鉄道・IRいしかわ鉄道・あいの風とやま鉄道: 駅探（ekitan）の
+  時刻表。IRいしかわ・あいの風は列車番号で、青い森は種別・行先・
+  現在位置から照合できた場合のみ見込み時刻を「(推定)」付きで表示<br>
+  ・富山地方鉄道市内電車・万葉線: 静的GTFS（CC0）とGTFSリアルタイムを
+  trip_idで照合し、停車駅・時刻・行先を表示（遅延加算分は推定）<br>
+  ・函館市電: GTFS・GTFSリアルタイム（CC BY 4.0）をtrip_idで照合<br>
+  ・東京さくらトラム: 列車ロケーション情報・時刻表（CC BY 4.0）を
+  列車番号で照合<br>
+  ・宇都宮ライトレール: 公式Lロケの時刻表・在線情報を照合<br>
+  ・豊橋鉄道: GTFS時刻表と直近通過停留所・通過時刻・行先から
+  候補が一意に絞れる場合のみ「(推定)」付きで表示<br>
   在線情報に時刻が無い列車は、種別・行先・現在位置・遅延から
   駅時刻表と照合でき、候補が一意に絞れる場合のみ見込み時刻を
   「(推定)」付きで表示します。絞れない場合は表示しません。<br>
@@ -9243,6 +9254,24 @@ async function genLoadStops(op,t,line){
     if(tr.type&&t.type==="普通"&&tr.type!=="普通")t.type=tr.type;
     if(tr.nickname)t.nickname=tr.nickname;}}
   catch(e){/* 照合できなければパターン表示へ */}}
+ if((!stops||!stops.length)&&["toyama","manyo","hakodate","utsunomiya","sakura"].includes(op)&&t.tripId){
+  /* trip_id/SujiId/trainNumberで時刻表と照合し停車駅・時刻・行先を確定する */
+  try{
+   const trips=await fetchGenericTrips(op);
+   const tr=trips.find(x=>x.tripId===t.tripId);
+   if(tr){stops=genericTripStops(tr,t.delay||0);
+    if(tr.dest&&!t.dest)t.dest=tr.dest;}}
+  catch(e){/* 照合できなければパターン表示へ */}}
+ if((!stops||!stops.length)&&op==="toyohashi"){
+  /* 照合キーが無いため通過停留所・通過時刻・行先で推定照合。
+     候補が一意な場合だけ採用し、時刻は推定として表示する */
+  try{
+   const trips=await fetchGenericTrips(op);
+   const hit=toyohashiMatchTrip(trips,t);
+   if(hit){const delay=Math.max(0,hit.diff);
+    stops=genericTripStops(hit.tr,delay).map(x=>({...x,estimated:true}));
+    t.destEstimated=true;}}
+  catch(e){/* 照合できなければパターン表示へ */}}
  if(stops)stops=insertPassingStops(genStopsFromList(stops,line,op),line);
  if(!stops||!stops.length){
   /* 列車別停車駅が無い／取得失敗した列車は種別パターンで停車・通過を出す */
@@ -10792,7 +10821,9 @@ function typesEquivalent(a,b){
 
  const PAIRS=[["S-TRAIN","特急"],["S-TRAIN","急行"],["THライナー","特急"],["THライナー","急行"],
   ["スカイライナー","特急"],["モーニングライナー","特急"],["イブニングライナー","特急"],
-  ["川越特急","特急"],["区間快速","快速"],["通勤快速","快速"],["快速急行","急行"]];
+  ["川越特急","特急"],["区間快速","快速"],["通勤快速","快速"],["快速急行","急行"],
+  ["しもきた","快速"],["ふるさと大湊","快速"],["あいの風ライナー","快速"],
+  ["能登かがり火","特急"],["花嫁のれん","特急"]];
  if(PAIRS.some(([x,y])=>(ka===x&&kb===y)||(ka===y&&kb===x)))return true;
  return false;}
 function destsEquivalent(a,b){
@@ -10865,6 +10896,100 @@ function tokimekiTripStops(tr,delay){
   return{name:x.name,passing,
    time:planMin!=null?genFmtMin(planMin+(delay||0)):"",
    plan:(delay&&plan)?plan:"",estimated:!!delay};});}
+/* 静的GTFS・Lロケ・ODPT時刻表の便一覧（富山地鉄・万葉線・函館市電・
+   豊橋鉄道・宇都宮ライトレール・東京さくらトラム）。
+   trip_id/SujiId/trainNumberで在線と照合でき、停車駅・時刻・行先が確定する。
+   豊橋だけ照合キーが無いため通過停留所・通過時刻・行先の推定照合。 */
+const genericTripsCache=new Map();
+function sakuraCalendar(){
+ const now=new Date(Date.now()+9*3600*1000);
+ if(now.getUTCHours()<4)now.setUTCDate(now.getUTCDate()-1);
+ const md=(now.getUTCMonth()+1)*100+now.getUTCDate();
+ if(md>=1229||md<=103)return"Holiday"; /* 年末年始は休日ダイヤ */
+ const dow=now.getUTCDay();
+ if(dow===6)return"Saturday";
+ if(dow===0||isJapaneseHoliday(now))return"Holiday";
+ return"Weekday";}
+function isJapaneseHoliday(d){
+ /* 国民の祝日（固定＋ハッピーマンデー＋春分秋分近似）。振替は月曜祝日の翌日 */
+ const y=d.getUTCFullYear(),m=d.getUTCMonth()+1,day=d.getUTCDate(),dow=d.getUTCDay();
+ const fixed=[[1,1],[2,11],[2,23],[4,29],[5,3],[5,4],[5,5],[8,11],[11,3],[11,23]];
+ const nth=(mm,wd,n)=>{const first=new Date(Date.UTC(y,mm-1,1));
+  return 1+((wd-first.getUTCDay()+7)%7)+(n-1)*7;};
+ const happy=[[1,nth(1,1,2)],[7,nth(7,1,3)],[9,nth(9,1,3)],[10,nth(10,1,2)]];
+ const equinox=(mm)=>Math.floor(20.8431+0.242194*(y-1980)-Math.floor((y-1980)/4))-(mm===3?0:0);
+ const spring=Math.floor(20.8431+0.242194*(y-1980)-Math.floor((y-1980)/4));
+ const autumn=Math.floor(23.2488+0.242194*(y-1980)-Math.floor((y-1980)/4));
+ const isHol=(mm,dd)=>fixed.some(([a,b])=>a===mm&&b===dd)
+  ||happy.some(([a,b])=>a===mm&&b===dd)
+  ||(mm===3&&dd===spring)||(mm===9&&dd===autumn);
+ if(isHol(m,day))return true;
+ if(dow===1){const prev=new Date(d.getTime()-86400000);
+  if(isHol(prev.getUTCMonth()+1,prev.getUTCDate()))return true;}
+ return false;}
+async function fetchGenericTrips(op){
+ const cacheKey=op+"|"+supplementBucket();
+ const cached=genericTripsCache.get(cacheKey);
+ if(cached&&Date.now()-cached.at<3600*1000)return cached.trips;
+ let trips=[];
+ try{
+  if(op==="utsunomiya"){
+   const d=await genFetchJson(API_BASE+"/utsunomiya/timetable");
+   trips=(d.trips||[]).map(tr=>({tripId:tr.sujiId,
+    type:/快速/.test(tr.routeName||"")?"快速":"普通",
+    dest:String(tr.routeName||"").split("→").pop()?.trim()||"",
+    stops:(tr.stops||[]).map(x=>({name:x[1],time:x[2],plan:x[2],passing:false}))}));
+  }else if(op==="sakura"){
+   const d=await genFetchJson(API_BASE+"/sakura/timetable?calendar="+sakuraCalendar());
+   const alias={arakawaitchumae:"荒川一中前",arakawakuyakushomae:"荒川区役所前",
+    kishibojimmae:"鬼子母神前",sugamoshinden:"巣鴨新田",takinogawaitchome:"滝野川一丁目"};
+   const nameOf=id=>{const key=String(id||"").split(".").pop();
+    return alias[key.toLowerCase()]||(GEN_DATA.sakura?.[0]?.stations.find(x=>x[0].toLowerCase()===key.toLowerCase())||[])[2]||"";};
+   trips=(Array.isArray(d)?d:[]).map(tr=>{
+    const stops=(tr["odpt:trainTimetableObject"]||[]).map(x=>({
+     name:nameOf(x["odpt:station"]),
+     time:(x["odpt:departureTime"]||x["odpt:arrivalTime"]||"").slice(0,5),
+     plan:(x["odpt:departureTime"]||x["odpt:arrivalTime"]||"").slice(0,5),
+     passing:false})).filter(x=>x.name&&x.time);
+    return{tripId:tr["odpt:trainNumber"]||"",type:"普通",
+     dest:stops.length?stops[stops.length-1].name:"",stops};});
+  }else{
+   const d=await genFetchJson(API_BASE+"/gtfs-timetable/"+op);
+   trips=(d.trips||[]).map(tr=>{
+    const stops=(tr.stops||[]).map(x=>({
+     name:String(d.stops?.[x[1]]||"").replace(/\(.*\)$/,""),
+     time:x[3]||x[2]||"",plan:x[3]||x[2]||"",passing:false}))
+     .filter(x=>x.name&&x.time);
+    let dest=String(tr.headsign||"").replace(/（.*$/,"").replace(/\(.*\)$/,"");
+    if(!dest&&stops.length)dest=stops[stops.length-1].name;
+    let type="普通";
+    if(op==="toyama"&&/環状線/.test(tr.headsign||""))type="環状線";
+    if(op==="hakodate")type=String(tr.routeId||"").startsWith("⑤")?"5系統":"2系統";
+    return{tripId:tr.tripId,type,dest,stops};});
+  }
+ }catch(e){trips=[];}
+ trips=trips.filter(tr=>tr.stops&&tr.stops.length>=2);
+ if(genericTripsCache.size>20)genericTripsCache.clear();
+ genericTripsCache.set(cacheKey,{at:Date.now(),trips});
+ return trips;}
+function genericTripStops(tr,delay){
+ return tr.stops.map(x=>{const planMin=genTimeMin(x.plan);
+  return{name:x.name,passing:false,
+   time:planMin!=null?genFmtMin(planMin+(delay||0)):x.time,
+   plan:delay?x.plan:"",estimated:!!delay};});}
+function toyohashiMatchTrip(trips,t){
+ if(!t.passStop||!t.passTime)return null;
+ const pass=genTimeMin(t.passTime);if(pass==null)return null;
+ const cands=[];
+ for(const tr of trips){
+  if(t.dest&&!destsEquivalent(t.dest,tr.dest))continue;
+  const hit=tr.stops.find(x=>genNormName(x.name)===genNormName(t.passStop));
+  if(!hit)continue;
+  const sched=genTimeMin(hit.plan);if(sched==null)continue;
+  const diff=pass-sched;
+  if(Math.abs(diff)<=6)cands.push({tr,diff});}
+ if(cands.length!==1)return null; /* 一意でなければ推測しない */
+ return cands[0];}
 async function fetchTimetableSupplement(op,line,station,dir){
  const stationName=station[2]||station[1]||"";
  const bucket=supplementBucket();
@@ -11157,6 +11282,57 @@ async function fetchTimetableSupplement(op,line,station,dir){
    if(nodeId&&linkId&&!noDep){fullSource=true;fetchOk=true;
     entries=parseHtmlTimetable(await genFetchJson(
     `${API_BASE}/tobu/timetable?linkId=${linkId}&nodeId=${nodeId}&updown=${dir==="up"?0:1}&dw=${timetableDw()}`),line,stationName);}
+  }else if(["toyama","manyo","hakodate","toyohashi","utsunomiya","sakura"].includes(op)){
+   /* 静的GTFS・Lロケ・ODPT時刻表の全便から当駅・当方向を補完。
+      全日分が取れるため最終列車判定にも使える。 */
+   const trips=await fetchGenericTrips(op);
+   if(trips.length){fullSource=true;fetchOk=true;}
+   const seenTrip=new Set();
+   for(const tr of trips){
+    const idxs=tr.stops.map(x=>genStationIdxByName(line,x.name));
+    const si=idxs.findIndex((v,i)=>v===stIdx
+     &&genNormName(tr.stops[i].name)===genNormName(stationName));
+    if(si<0||si>=tr.stops.length-1)continue;
+    /* 方向は停車列の並びで判定。環状線など画面内indexが単調でない便は
+       次停留場のindexで判定し、判定できない便は入れない */
+    let trUp=null;
+    for(let i=si+1;i<idxs.length;i++){
+     if(idxs[i]==null||idxs[i]===stIdx)continue;
+     trUp=idxs[i]<stIdx;break;}
+    if(trUp==null||trUp!==(dir==="up"))continue;
+    const cell=tr.stops[si];
+    const key=tr.tripId+"|"+cell.time;
+    if(seenTrip.has(key))continue;seenTrip.add(key);
+    entries.push({time:cell.time,type:tr.type||"普通",dest:tr.dest,
+     no:"",tripId:tr.tripId,platform:"",
+     fromName:si===0?"__START__":""});}
+  }else if(op==="aoimori"||op==="irishikawa"||op==="ainokaze"){
+   /* 青い森・IRいしかわ・あいの風: 駅探（ekitan）の駅時刻表。
+      IR・あいの風は列車番号、青い森は種別・行先・位置で照合する。
+      駅コードは実測収集（index演算不可の箇所があるため辞書で持つ）。
+      方向: 青い森だけ逆（up=青森方面=d2）。 */
+   const EKITAN_MAP={
+    aoimori:{line:535,codes:{"青森":25,"筒井":26,"東青森":24,"小柳":23,"矢田前":22,"野内":21,
+     "浅虫温泉":20,"西平内":19,"小湊":18,"清水川":17,"狩場沢":16,"野辺地":15,"千曳":14,
+     "乙供":13,"上北町":12,"小川原":11,"三沢":10,"向山":9,"陸奥市川":7,"下田":8,"八戸":6,
+     "北高岩":5,"苫米地":4,"剣吉":3,"諏訪ノ平":2,"三戸":1,"目時":0}},
+    irishikawa:{line:543,codes:{"大聖寺":5,"加賀温泉":6,"動橋":7,"粟津":8,"小松":9,"明峰":10,
+     "能美根上":11,"小舞子":12,"美川":13,"加賀笠間":14,"西松任":15,"松任":16,"野々市":17,
+     "西金沢":18,"金沢":0,"東金沢":1,"森本":2,"津幡":3,"倶利伽羅":4}},
+    ainokaze:{line:544,codes:{"石動":1,"福岡":2,"西高岡":3,"高岡やぶなみ":21,"高岡":4,"越中大門":5,
+     "小杉":6,"呉羽":7,"富山":8,"新富山口":22,"東富山":9,"水橋":10,"滑川":11,"東滑川":12,
+     "魚津":13,"黒部":14,"生地":15,"西入善":16,"入善":17,"泊":18,"越中宮崎":19}}}[op];
+   const code=EKITAN_MAP.codes[stationName];
+   const d=(dir==="up")!==(op==="aoimori")?"d1":"d2";
+   const terminal=(op==="aoimori"&&((stationName==="青森"&&dir==="up")||(stationName==="目時"&&dir==="down")))
+    ||(op==="irishikawa"&&((stationName==="大聖寺"&&dir==="up")||(stationName==="倶利伽羅"&&dir==="down")));
+   if(code!=null&&!terminal){fullSource=true;fetchOk=true;
+    const json=await genFetchJson(
+     `${API_BASE}/${op}/timetable/${EKITAN_MAP.line}-${code}/${d}?dw=${timetableDw()}`);
+    entries=(json?.entries||[]).filter(e=>validClockTime(e.time)&&e.dest
+     &&formalDest(e.dest)!==formalDest(stationName))
+     .map(e=>({time:e.time,type:e.type||"普通",dest:e.dest,no:e.no||"",platform:"",
+      fromName:e.start?"__START__":""}));}
   }
  }catch(e){entries=[];fetchOk=false;}
  const rawEntriesCount=entries.length;
@@ -11219,6 +11395,11 @@ function supplementStopsLoader(op,e,station,line){
    const d=await genFetchJson(`${API_BASE}/jrcentral/stops?key=${encodeURIComponent(e.key)}`);
    return (d.stops||[]).map(x=>({name:x.name,time:x.time||"",plan:x.plan||x.time||"",
     passing:!!x.passing})).filter(x=>x.name);};} 
+ if(["toyama","manyo","hakodate","toyohashi","utsunomiya","sakura"].includes(op)&&e.tripId){
+  return async()=>{
+   const trips=await fetchGenericTrips(op);
+   const tr=trips.find(x=>x.tripId===e.tripId);
+   return tr?genericTripStops(tr,0):null;};}
  if(!no)return null;
  if(op==="enoden"){
   /* 保持時刻表（列車番号キー）から停車駅・時刻を引く */

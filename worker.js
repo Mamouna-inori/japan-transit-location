@@ -690,7 +690,8 @@ async function cachedUpstream(request, cacheKey, url, cacheMs, opts = {}) {
   } else {
     body = await upstream.text();
   }
-  if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body, opts.dw, opts.tableIndex));
+  if (opts.ekitanEntries) body = JSON.stringify({ entries: parseEkitanStation(body, opts.tableIndex) });
+  else if (opts.htmlText) body = JSON.stringify(htmlTimetableText(body, opts.dw, opts.tableIndex));
   if (upstream.ok) timetableCache.set(cacheKey, { at: Date.now(), body, status: upstream.status });
   return jsonResponse(request, body, upstream.status,
     { "Cache-Control": "public, max-age=" + Math.floor(cacheMs / 1000) });
@@ -853,6 +854,33 @@ function htmlTimetableText(html, dw, tableIndex) {
   }
   return { title: text.slice(0, 300), entries };
 }
+/* 駅探（ekitan）駅時刻表の構造化パース。各列車liの data-tr-type/data-dest/
+   data-start と列車詳細リンク内の列車番号を取る（青い森・IR・あいの風で実測）。 */
+function parseEkitanStation(html, tableIndex) {
+  const src = String(html || "");
+  const starts = [...src.matchAll(/<table[^>]*class="search-result-data/g)].map((x) => x.index);
+  if (starts[tableIndex] == null) return [];
+  const part = src.slice(starts[tableIndex], starts[tableIndex + 1]);
+  const out = [];
+  for (const row of part.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+    const cells = [...row.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => c[1]);
+    if (cells.length < 2) continue;
+    const hourText = cells[0].replace(/<[^>]+>/g, " ").trim();
+    if (!/^\d{1,2}$/.test(hourText)) continue;
+    const hour = +hourText;
+    if (hour > 27) continue;
+    const liRe = /<li[^>]*data-tr-type="([^"]*)" data-dest="([^"]*)"[^>]*data-start="([^"]*)"[^>]*>[\s\S]*?(?:href="\/timetable\/railway\/train\?[^"]*?-([0-9]+[A-Z])&[^"]*?"[\s\S]*?)?time-min[^>]*>\s*(\d{1,2})\s*</g;
+    let mm;
+    while ((mm = liRe.exec(cells[1]))) {
+      const min = +mm[5];
+      if (min > 59 || out.length >= 800) continue;
+      out.push({ time: String(hour).padStart(2, "0") + ":" + String(min).padStart(2, "0"),
+        type: mm[1], dest: mm[2], no: mm[4] || "", start: mm[3] === "当駅始発" });
+    }
+  }
+  return out;
+}
+
 async function handleTimetable(request, url) {
   const path = url.pathname;
   let m;
@@ -935,6 +963,20 @@ async function handleTimetable(request, url) {
       "https://ekitan.com/timetable/railway/line-station/" + m[1] + "/" + m[2] +
       "?dw=" + dw, 3600 * 1000,
       { htmlText: true, dw, tableIndex: m[2] === "d2" ? 1 : 0 });
+  }
+
+  /* 青い森535・IRいしかわ543・あいの風544: 駅探（ekitan）の駅時刻表。
+     両方向表が並ぶため d1=1表目 / d2=2表目を明示選択する。 */
+  if ((m = path.match(/^\/(aoimori|irishikawa|ainokaze)\/timetable\/(535|543|544)-([0-9]{1,2})\/(d[12])$/))) {
+    const lineOf = { aoimori: "535", irishikawa: "543", ainokaze: "544" }[m[1]];
+    const dw = url.searchParams.get("dw") || "0";
+    if (lineOf !== m[2] || !["0", "1", "2"].includes(dw) ||
+        [...url.searchParams.keys()].some((k) => k !== "dw")) {
+      return jsonResponse(request, { error: "bad request" }, 400);
+    }
+    return cachedUpstream(request, m[1] + "-tt:" + m[2] + "-" + m[3] + ":" + m[4] + ":dw" + dw,
+      "https://ekitan.com/timetable/railway/line-station/" + m[2] + "-" + m[3] + "/" + m[4] + "?dw=" + dw,
+      3600 * 1000, { ekitanEntries: true, tableIndex: m[4] === "d2" ? 1 : 0 });
   }
   if (path === "/tobu/timetable") {
     const linkId = url.searchParams.get("linkId") || "";
@@ -3799,6 +3841,174 @@ async function handleBus(request, env, url) {
 }
 
 /* --- 全国追加事業者（2026-12-23実測） --- */
+/* 静的GTFS時刻表（富山地鉄・万葉線・函館市電・豊橋鉄道）と
+   宇都宮Lロケ時刻表の復元。依存なしパーサ。 */
+async function unzipTextsCentral(arrayBuffer, wanted) {
+  const buf = new Uint8Array(arrayBuffer);
+  const dv = new DataView(arrayBuffer);
+  // End of central directory を末尾から探す
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0 && i > buf.length - 66000; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("zip: EOCD not found");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const out = {};
+  const dec = new TextDecoder("utf-8");
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true);
+    const compSize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const localOff = dv.getUint32(off + 42, true);
+    const name = dec.decode(buf.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    const base = name.split("/").pop();
+    if (wanted && !wanted.includes(base)) continue;
+    // local header からデータ開始位置を計算 (extra 長が central と違う場合あり)
+    const lNameLen = dv.getUint16(localOff + 26, true);
+    const lExtraLen = dv.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    let raw;
+    if (method === 0) raw = comp;
+    else if (method === 8) {
+      const stream = new Blob([comp]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      raw = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else throw new Error("zip: unsupported method " + method);
+    out[base] = dec.decode(raw).replace(/^\uFEFF/, "");
+  }
+  return out;
+}
+
+// ---------- CSV (引用符・CRLF 対応の最小実装) ----------
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cell = "", inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else inQ = false;
+      } else cell += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); cell = "";
+      if (row.length > 1 || row[0] !== "") rows.push(row);
+      row = [];
+    } else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  const head = rows.shift() || [];
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h.trim(), r[i] ?? ""])));
+}
+
+// ---------- GTFS: 指定日 (JST, YYYYMMDD) に有効な service と trips ----------
+const DOW = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+function activeServiceIds(calendar, calendarDates, yyyymmdd) {
+  const y = +yyyymmdd.slice(0, 4), m = +yyyymmdd.slice(4, 6) - 1, d = +yyyymmdd.slice(6, 8);
+  const dow = DOW[new Date(Date.UTC(y, m, d)).getUTCDay()];
+  const active = new Set();
+  for (const c of calendar) {
+    if (yyyymmdd >= c.start_date && yyyymmdd <= c.end_date && c[dow] === "1")
+      active.add(c.service_id);
+  }
+  for (const cd of calendarDates) {
+    if (cd.date !== yyyymmdd) continue;
+    if (cd.exception_type === "1") active.add(cd.service_id);
+    else if (cd.exception_type === "2") active.delete(cd.service_id);
+  }
+  return active;
+}
+
+// 返却形 (Worker→クライアント想定のコンパクトJSON):
+// { date, feedVersion, stops:{stopId:name},
+//   trips:[{tripId,routeId,headsign,dir,stops:[[seq,stopId,"HH:MM"arr,"HH:MM"dep],...]}] }
+async function gtfsTimetableForDate(arrayBuffer, yyyymmdd) {
+  const files = await unzipTextsCentral(arrayBuffer,
+    ["calendar.txt", "calendar_dates.txt", "trips.txt", "stop_times.txt",
+     "stops.txt", "feed_info.txt", "routes.txt"]);
+  const active = activeServiceIds(
+    parseCsv(files["calendar.txt"] || ""),
+    parseCsv(files["calendar_dates.txt"] || ""), yyyymmdd);
+  const stops = {};
+  for (const s of parseCsv(files["stops.txt"] || "")) stops[s.stop_id] = s.stop_name;
+  const tripMeta = new Map();
+  for (const t of parseCsv(files["trips.txt"] || "")) {
+    if (!active.has(t.service_id)) continue;
+    tripMeta.set(t.trip_id, {
+      tripId: t.trip_id, routeId: t.route_id, serviceId: t.service_id,
+      headsign: t.trip_headsign || "", dir: t.direction_id ?? "", stops: [],
+    });
+  }
+  for (const st of parseCsv(files["stop_times.txt"] || "")) {
+    const trip = tripMeta.get(st.trip_id);
+    if (!trip) continue;
+    trip.stops.push([+st.stop_sequence, st.stop_id,
+      (st.arrival_time || "").slice(0, 5), (st.departure_time || "").slice(0, 5)]);
+  }
+  const trips = [...tripMeta.values()].filter(t => t.stops.length);
+  for (const t of trips) t.stops.sort((a, b) => a[0] - b[0]);
+  trips.sort((a, b) => (a.stops[0][3] || "").localeCompare(b.stops[0][3] || ""));
+  const feed = parseCsv(files["feed_info.txt"] || "")[0] || {};
+  return { date: yyyymmdd, serviceIds: [...active],
+    feedVersion: feed.feed_version || "", feedEnd: feed.feed_end_date || "",
+    stops, trips };
+}
+
+// ---------- 宇都宮 Lロケ route_ttable → trips 復元 ----------
+// Days[].InfoTimeTable[] は停留場ごとの時刻列。各停留場の本数は同数で
+// 順序も保存される (2027-01-02 実測: 全12ルート×全DayTypeで単調性確認済)。
+// i 番目の時刻同士を結ぶと1便になる。便キー = RouteId + 始発 HHMM
+// (= bus_maps / sujidetails の SujiId 末尾と一致)。
+function utsunomiyaTrips(routeTtable, dayTypeFlag) {
+  const day = (routeTtable.Days || []).find(d => d.DayTypeFlag === dayTypeFlag);
+  if (!day) return [];
+  const tables = day.InfoTimeTable || [];
+  const perStop = tables.map(t => (t.Hours || [])
+    .flatMap(h => (h.Mins || []).map(m => h.Hour * 60 + m.Min))
+    .sort((a, b) => a - b));
+  const n = perStop[0]?.length || 0;
+  if (perStop.some(a => a.length !== n)) return []; // 本数不一致は復元しない
+  const fmt = min => String(Math.floor(min / 60)).padStart(2, "0") + ":" +
+    String(min % 60).padStart(2, "0");
+  const trips = [];
+  for (let i = 0; i < n; i++) {
+    const times = perStop.map(a => a[i]);
+    if (times.some((t, j) => j && t < times[j - 1])) continue; // 非単調は捨てる
+    const hhmm = fmt(times[0]).replace(":", "");
+    trips.push({
+      sujiId: routeTtable.RouteId + "-" + hhmm,
+      routeId: routeTtable.RouteId, routeName: routeTtable.RouteName,
+      dayTypeFlag,
+      stops: tables.map((t, j) => [t.SequeanceInSuji, t.BusStopName, fmt(times[j])]),
+    });
+  }
+  return trips;
+}
+
+// 当日の DayTypeFlag 判定: Calender の曜日 + OpeDates/OffDates (YYYY-MM-DD 列挙)
+// 優先順: OpeDates に含まれる DayType > 曜日一致かつ OffDates に無い DayType
+function utsunomiyaDayType(routeTtable, yyyymmdd) {
+  const iso = yyyymmdd.slice(0, 4) + "-" + yyyymmdd.slice(4, 6) + "-" + yyyymmdd.slice(6, 8);
+  const dowName = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    [new Date(Date.UTC(+yyyymmdd.slice(0, 4), +yyyymmdd.slice(4, 6) - 1, +yyyymmdd.slice(6, 8))).getUTCDay()];
+  const has = (list) => (list || "").split(",").map(s => s.trim()).includes(iso);
+  for (const d of routeTtable.Days || [])
+    if (has(d.Calender?.OpeDates) && !has(d.Calender?.OffDates)) return d.DayTypeFlag;
+  for (const d of routeTtable.Days || [])
+    if (d.Calender?.[dowName] && !has(d.Calender?.OffDates)) return d.DayTypeFlag;
+  return null;
+}
+
+
 async function handleExtraOperators(request, url) {
   /* 江ノ電: Referer必須・CORSなし */
   if (url.pathname === "/enoden/trains") {
@@ -3904,6 +4114,104 @@ async function handleExtraOperators(request, url) {
       relayCache.set("hapi:trains", { at: Date.now(), body });
     return jsonResponse(request, body, upstream.status,
       { "Cache-Control": "public, max-age=15" });
+  }
+
+  /* 静的GTFS時刻表: 当日有効便だけをコンパクトJSONで返す。
+     富山地鉄・万葉線はgtfs-data.jp（CC0）、函館市電はODPT公開（CC BY 4.0）、
+     豊橋鉄道はbus-vision GTFS。trip_idがGTFS-RTと一致する事業者は
+     在線列車の停車駅・時刻・行先が確定する。 */
+  const gtfsTt = url.pathname.match(/^\/gtfs-timetable\/(toyama|manyo|hakodate|toyohashi)$/);
+  if (gtfsTt) {
+    const op = gtfsTt[1];
+    let date = url.searchParams.get("date") || "";
+    if (!date) {
+      const now = new Date(Date.now() + 9 * 3600 * 1000);
+      if (now.getUTCHours() < 4) now.setUTCDate(now.getUTCDate() - 1);
+      date = now.toISOString().slice(0, 10).replace(/-/g, "");
+    }
+    if (!/^20\d{6}$/.test(date) ||
+        [...url.searchParams.keys()].some((k) => k !== "date"))
+      return jsonResponse(request, { error: "bad request" }, 400);
+    const key = "gtfs-tt:" + op + ":" + date;
+    const cached = relayCache.get(key);
+    if (cached && Date.now() - cached.at < 6 * 3600 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    const FEEDS = {
+      toyama: "https://api.gtfs-data.jp/v2/organizations/chitetsu/feeds/chitetsushinaidensha/files/feed.zip?rid=current",
+      manyo: "https://api.gtfs-data.jp/v2/organizations/manyosen/feeds/manyosen/files/feed.zip?rid=current",
+      hakodate: "https://api-public.odpt.org/api/v4/files/odpt/HakodateCity/Alllines.zip?date=current",
+      toyohashi: "https://loc.bus-vision.jp/gtfs_v2/toyohashitetsudo/gtfsFeed",
+    };
+    try {
+      const upstream = await fetch(FEEDS[op],
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!upstream.ok) throw new Error("upstream " + upstream.status);
+      const data = await gtfsTimetableForDate(await upstream.arrayBuffer(), date);
+      const body = JSON.stringify(data);
+      relayCache.set(key, { at: Date.now(), body });
+      return jsonResponse(request, body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    } catch (e) {
+      if (cached) return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+      return jsonResponse(request, { error: "upstream" }, 502);
+    }
+  }
+  /* 宇都宮ライトレール: Lロケ route_ttable（12ルート）を集約し、
+     当日DayTypeの便を復元して返す。SujiIdで在線と照合できる。
+     2027-01-04/09改正に追随するためキャッシュは1時間。 */
+  if (url.pathname === "/utsunomiya/timetable") {
+    const cached = relayCache.get("utsu-tt");
+    if (cached && Date.now() - cached.at < 3600 * 1000)
+      return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    try {
+      const routesRes = await fetch(
+        "https://miyarail.busyohou.jp/api/v2/busstop/routes",
+        { headers: { "User-Agent": "Mozilla/5.0" } });
+      const routes = await routesRes.json();
+      const list = Array.isArray(routes) ? routes : (routes.Routes || routes.routes || []);
+      const now = new Date(Date.now() + 9 * 3600 * 1000);
+      if (now.getUTCHours() < 4) now.setUTCDate(now.getUTCDate() - 1);
+      const ymd = now.toISOString().slice(0, 10).replace(/-/g, "");
+      const trips = [];
+      for (const r of list) {
+        const rid = r.RouteId || r.routeId || r.Id || r.id;
+        if (!rid) continue;
+        const ttRes = await fetch(
+          "https://miyarail.busyohou.jp/api/v1/busstop/route_ttable/?rid=" +
+            encodeURIComponent(rid),
+          { headers: { "User-Agent": "Mozilla/5.0" } });
+        if (!ttRes.ok) continue;
+        const tt = await ttRes.json();
+        tt.RouteId = rid; tt.RouteName = r.Name || r.RouteName || "";
+        const dayType = utsunomiyaDayType(tt, ymd);
+        if (dayType == null) continue;
+        trips.push(...utsunomiyaTrips(tt, dayType));
+      }
+      const body = JSON.stringify({ date: ymd, trips });
+      relayCache.set("utsu-tt", { at: Date.now(), body });
+      return jsonResponse(request, body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+    } catch (e) {
+      if (cached) return jsonResponse(request, cached.body, 200,
+        { "Cache-Control": "public, max-age=3600" });
+      return jsonResponse(request, { error: "upstream" }, 502);
+    }
+  }
+  /* 東京さくらトラム: ODPT列車時刻表（calendar指定で1000件上限を回避）。
+     在線trainNumber+当日calendarで照合する。 */
+  if (url.pathname === "/sakura/timetable") {
+    const cal = url.searchParams.get("calendar") || "";
+    if (!["Weekday", "Saturday", "Holiday"].includes(cal) ||
+        [...url.searchParams.keys()].some((k) => k !== "calendar"))
+      return jsonResponse(request, { error: "bad request" }, 400);
+    return cachedUpstream(request, "sakura-tt:" + cal,
+      "https://api-public.odpt.org/api/v4/odpt:TrainTimetable" +
+        "?odpt:railway=odpt.Railway:Toei.Arakawa" +
+        "&odpt:calendar=odpt.Calendar:" + cal,
+      3600 * 1000);
   }
   /* 富山地鉄市内・万葉線: buscatch GTFS-RT (.pb) バイナリ中継 */
   const gtfsrt = url.pathname.match(/^\/gtfsrt\/(toyama|manyo)$/);
@@ -4384,6 +4692,9 @@ export default {
           url.pathname.startsWith("/yokohama/timetable/") ||
           url.pathname.startsWith("/srail/timetable/") ||
           url.pathname.startsWith("/aikan/timetable/") ||
+          url.pathname.startsWith("/aoimori/timetable/") ||
+          url.pathname.startsWith("/irishikawa/timetable/") ||
+          url.pathname.startsWith("/ainokaze/timetable/") ||
           url.pathname === "/tobu/timetable" ||
           url.pathname === "/jr/routes") {
         return await handleTimetable(request, url);
@@ -4472,6 +4783,9 @@ export default {
           url.pathname.startsWith("/irishikawa/") ||
           url.pathname.startsWith("/hapiline/") ||
           url.pathname.startsWith("/gtfsrt/") ||
+          url.pathname.startsWith("/gtfs-timetable/") ||
+          url.pathname === "/utsunomiya/timetable" ||
+          url.pathname === "/sakura/timetable" ||
           url.pathname.startsWith("/toyohashi/") ||
           url.pathname.startsWith("/tokimeki/") ||
           url.pathname.startsWith("/aikan/")) {

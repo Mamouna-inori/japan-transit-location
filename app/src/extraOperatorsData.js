@@ -187,7 +187,7 @@ export function sakuraTrains(data){
   const idx=SAKURA_STATIONS.findIndex(([,n])=>n===fromName);
   if(idx<0)return null;
   return{originOp:"sakura",key:"sakura_"+(r["odpt:trainNumber"]||i),
-   no:"",type:"普通",dest,delay:0,cars:null,up,
+   no:"",tripId:r["odpt:trainNumber"]||"",type:"普通",dest,delay:0,cars:null,up,
    pos:{lineId:"arakawa",idx},fromName,
    note:"位置は直近の停留場です（停留場間の走行状況は公式データにありません）",
    raw:r,stopsLoader:null};}).filter(Boolean);}
@@ -460,7 +460,7 @@ export function utsunomiyaTrains(routeMaps,busMapsList){
   const ni=UTSU_STATIONS.indexOf(nextName);
   if(ni>=0&&ni!==idx)idx=(idx+ni)/2;
   out.push({originOp:"utsunomiya",key:"utsu_"+s.SujiId,
-   no:String(s.SujiId||"").split("-").pop(),type:/快速/.test(name)?"快速":"普通",
+   no:String(s.SujiId||"").split("-").pop(),tripId:s.SujiId||"",type:/快速/.test(name)?"快速":"普通",
    dest,delay:Math.round((+s.Bus?.BusToNextBusStopArriveDelaySecond||0)/60),
    cars:3,up,pos:{lineId:"utsunomiya",idx},fromName:stopName,
    note:s.Bus?.BusName?("車両 "+s.Bus.BusName):"",raw:s,stopsLoader:null});}
@@ -572,7 +572,7 @@ export function hakodateTrains(vp,tu){
   idx=Math.max(0,Math.min(line.stations.length-1,idx));
   return{originOp:"hakodate",key:"hako_"+(v.vehicleId||tripId),
    no:v.vehicleId||"",type:pat.startsWith("5")?"5系統":"2系統",dest,
-   delay:delayByTrip.get(tripId)||0,cars:1,up,
+   delay:delayByTrip.get(tripId)||0,cars:1,up,tripId,
    pos:{lineId,idx},raw:v,stopsLoader:null};});}
 
 /* ===== 富山地方鉄道 市内電車 =====
@@ -624,7 +624,7 @@ function toyamaTrain(v,pat,dest,line,idx){
  const up=destIdx>=0?destIdx<idx:/-[24]$/.test(pat);
  const posIdx=v.status===1?idx:idx+(up?-0.5:0.5);
  return{originOp:"toyama",key:"toyama_"+(v.vehicleId||v.trip?.tripId),
-  no:"",type:pat.startsWith("3003")||pat.startsWith("3006")?"環状線":"普通",
+  no:"",tripId:v.trip?.tripId||"",type:pat.startsWith("3003")||pat.startsWith("3006")?"環状線":"普通",
   dest,delay:0,cars:1,up,
   pos:{lineId:line.id,idx:Math.max(0,Math.min(line.stations.length-1,posIdx))},
   fromName:line.stations[idx][2],raw:v,stopsLoader:null};}
@@ -650,7 +650,7 @@ export function manyoTrains(vp){
   const up=destIdx>=0?destIdx<idx:v.trip?.direction===1;
   const posIdx=v.status===1?idx:idx+(up?-0.5:0.5);
   return{originOp:"manyo",key:"manyo_"+(v.vehicleId||v.trip?.tripId),
-   no:"",type:"普通",dest,delay:0,cars:1,up,
+   no:"",tripId:v.trip?.tripId||"",type:"普通",dest,delay:0,cars:1,up,
    pos:{lineId:"manyo",idx:Math.max(0,Math.min(MANYO_STATIONS.length-1,posIdx))},
    fromName:stopName,raw:v,stopsLoader:null};}).filter(Boolean);}
 const MANYO_STOP_NAME={"0_01": "高岡駅", "1_01": "末広町", "1_02": "末広町", "2_01": "片原町", "2_02": "片原町", "3_01": "坂下町", "3_02": "坂下町", "4_01": "急患医療センター前", "4_02": "急患医療センター前", "5_01": "広小路", "5_02": "広小路", "6_01": "志貴野中学校前", "6_02": "志貴野中学校前", "7_01": "市民病院前", "7_02": "市民病院前", "8_01": "江尻", "8_02": "江尻", "9_01": "陽だまりの湯 旭ヶ丘", "9_02": "陽だまりの湯 旭ヶ丘", "10_01": "ゼオン 荻布", "10_02": "ゼオン 荻布", "11_01": "新能町", "11_02": "新能町", "12_01": "米島口", "12_02": "米島口", "13_01": "サニーライブグループ 能町口", "13_02": "サニーライブグループ 能町口", "14_01": "TEKリサイクルセンター高岡 新吉久", "14_02": "TEKリサイクルセンター高岡 新吉久", "15_01": "吉久", "15_02": "吉久", "16_01": "中伏木", "16_02": "中伏木", "17_01": "旧牧田組本社 六渡寺", "17_02": "旧牧田組本社 六渡寺", "18_01": "庄川口", "18_02": "庄川口", "19_01": "第一イン新湊クロスベイ前", "19_02": "第一イン新湊クロスベイ前", "20_01": "新町口", "20_02": "新町口", "21_01": "中新湊", "22_01": "東新湊", "22_02": "東新湊", "23_01": "海王丸", "23_02": "海王丸", "24_01": "越ノ潟"};
@@ -687,7 +687,7 @@ export function toyohashiTrains(data){
   const up=destIdx>=0?destIdx<idx:false;
   return{originOp:"toyohashi",key:"toyohashi_"+v.vehicleCd+"_"+v.line,
    no:String(v.floor||"").replace(/号.*$/,""),type:"普通",dest,
-   delay:0,cars:1,up,pos:{lineId,idx:idx+(up?-0.5:0.5)},
+   delay:0,cars:1,up,passStop:stop,passTime:v.passTime||"",pos:{lineId,idx:idx+(up?-0.5:0.5)},
    fromName:stop,note:"位置は直近の通過停留所です（"+(v.passTime||"")+"通過）",
    raw:v,stopsLoader:null};}).filter(Boolean);}
 
